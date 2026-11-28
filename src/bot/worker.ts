@@ -113,12 +113,21 @@ async function publishMedia(message: TelegramMessage, userId: number) {
     `<a href="${escapeHtml(shortUrl)}">▶ Watch / Get Episode</a>`,
   ].join("\n");
 
-  await tg("sendMessage", {
-    chat_id: channel.chatId,
-    text: caption,
-    parse_mode: "HTML",
-    disable_web_page_preview: false,
-  });
+  if (info.posterUrl) {
+    await tg("sendPhoto", {
+      chat_id: channel.chatId,
+      photo: info.posterUrl,
+      caption,
+      parse_mode: "HTML",
+    });
+  } else {
+    await tg("sendMessage", {
+      chat_id: channel.chatId,
+      text: caption,
+      parse_mode: "HTML",
+      disable_web_page_preview: false,
+    });
+  }
   await redis.set(duplicateKey, String(stored.message_id), "EX", 60 * 60 * 24 * 365);
   await say(message.chat.id, `Published ${episodeName} to ${job.channelKey}. Storage message: ${stored.message_id}`);
 }

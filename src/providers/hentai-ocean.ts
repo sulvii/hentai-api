@@ -114,36 +114,52 @@ export default class HentaiOcean {
     const slug = slugOrUrl.startsWith("http")
       ? this.slugFromUrl(slugOrUrl)
       : this.slugFromUrl(`${this.baseUrl}/watch/${slugOrUrl}`);
-    const { data, embedUrl } = await this.loadEmbedData(slug);
-    const mirrors = Array.isArray(data?.mirrors) ? data.mirrors : [];
+    const pageUrl = `${this.baseUrl}/watch/${encodeURIComponent(slug)}`;
+    const html = await this.fetchText(pageUrl);
+    const $ = load(html);
     const sources: HentaiOceanVideoSource[] = [];
+    const allowedHosts = new Set(["hentaiocean.com", "www.hentaiocean.com", "w1.hentaiocean.com"]);
 
-    for (const mirror of mirrors) {
-      const mirrorUrl = String(mirror?.mirrorurl || "").replace(/\\\//g, "/");
-      if (!mirrorUrl) continue;
-      let parsed: URL;
-      try { parsed = new URL(mirrorUrl); } catch { continue; }
-      if (parsed.protocol !== "https:" || parsed.hostname !== "hentaiocean.com") continue;
-      if (!parsed.pathname.startsWith("/play")) continue;
-      const filename = parsed.searchParams.get("vid");
-      if (!filename || filename.includes("/") || filename.includes("\\")) continue;
+    // Prefer the site's own Download links. HentaiOcean serves these from w1.
+    const candidates = new Set<string>();
+    $("a[href]").each((_index, element) => {
+      const href = String($(element).attr("href") || "").trim();
+      if (!href) return;
+      try {
+        const parsed = new URL(href, pageUrl);
+        if (parsed.protocol === "https:" && allowedHosts.has(parsed.hostname) &&
+            parsed.pathname.startsWith("/download/")) {
+          candidates.add(parsed.toString());
+        }
+      } catch { /* Ignore malformed page links. */ }
+    });
 
-      const videoUrl = new URL("/video/" + encodeURIComponent(filename), parsed.origin).toString();
+    // Some pages expose the same download URL in structured/player markup rather than an anchor.
+    for (const match of html.matchAll(/https?:\\?\/\\?\/w1\\?\.hentaiocean\\?\.com\\?\/download\\?\/[^"'\\s<>]+/gi)) {
+      const raw = match[0].replace(/\\\//g, "/").replace(/&amp;/g, "&");
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol === "https:" && parsed.hostname === "w1.hentaiocean.com" &&
+            parsed.pathname.startsWith("/download/")) candidates.add(parsed.toString());
+      } catch { /* Ignore malformed embedded URLs. */ }
+    }
+
+    for (const url of candidates) {
       sources.push({
-        url: videoUrl,
+        url,
         mimeType: "video/mp4",
         extension: "mp4",
         headers: {
           "User-Agent": this.userAgent,
-          "Referer": embedUrl,
-          "Origin": this.baseUrl,
-          "Accept": "*/*",
+          "Referer": pageUrl,
+          "Accept": "video/mp4,application/octet-stream;q=0.9,*/*;q=0.5",
         },
         source: "hentaiocean",
       });
     }
 
-    if (!sources.length) throw new Error("No supported HentaiOcean direct MP4 mirror was found for this episode");
+    if (!sources.length) {
+      throw new Error("HentaiOcean page did not expose an official /download/ MP4 link. No guessed video URL was used.");
+    }
     return sources;
-  }
-}
+  }}

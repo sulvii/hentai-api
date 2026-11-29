@@ -87,10 +87,10 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
       const padded = normalized + "=".repeat((4 - normalized.length % 4) % 4);
       try {
         const candidate = Buffer.from(padded, "base64").toString("utf8");
-        if (candidate.includes("/") && /^[\\w-]+\\/[\\w-]+$/.test(candidate)) decoded = candidate;
+        if (candidate.includes("/") && /^[\w-]+\/[\w-]+$/.test(candidate)) decoded = candidate;
       } catch { /* report the actionable format error below */ }
     }
-    if (!/^[\\w-]+\\/[\\w-]+$/.test(decoded) || decoded.includes("..")) {
+    if (!/^[\w-]+\/[\w-]+$/.test(decoded) || decoded.includes("..")) {
       throw new Error("Invalid HentaiHaven ID. Use hh:<anime-slug>/<episode-slug> (example: hh:series-name/episode-1), or the base64 episode ID copied from provider metadata. A title like 'Overflow' alone is not an episode ID.");
     }
     const info = await haven.fetchInfo(decoded.split("/")[0]);

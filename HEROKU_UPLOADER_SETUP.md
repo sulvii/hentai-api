@@ -11,9 +11,9 @@ Deploy this repository with two process types:
 - `HANIME_API_URL`: deployed API base URL, e.g. `https://your-api.herokuapp.com`.
 - `STORAGE_CHANNEL_ID`: channel ID where the uploader bot can post/copy authorized files.
 - `CHANNELS_JSON`: JSON object mapping channel keys to Telegram channel IDs and optional per-channel Dub domains.
-  Example: `{"main":{"chatId":"-1001234567890","shortenerDomain":"go.example.com"},"hindi":{"chatId":"-1009876543210","shortenerDomain":"hi.example.com"}}`
-- `SHORTENER_API_KEY`: Dub API key.
-- `SHORTENER_DOMAIN`: default Dub domain.
+  Example: `{"main":{"chatId":"-1001234567890","shortenerDomain":"go.example.com" (optional)},"hindi":{"chatId":"-1009876543210","shortenerDomain":"hi.example.com"}}`
+- `SHORTENER_API_KEY`: optional during testing. If omitted, the channel card uses the direct Telegram file-share deep link.
+- `SHORTENER_DOMAIN`: optional default Dub domain; only needed when URL shortening is enabled.
 - `FILE_SHARE_START_TEMPLATE`: deep-link template containing `{token}`. Default targets `@Orewa_Monkey_D_Kaizuko_Bot`.
 - `REDIS_URL` (recommended) OR `REDIS_HOST`, `REDIS_PASSWORD` and optional `REDIS_PORT`: persistent duplicate protection.
 

@@ -10,6 +10,7 @@ import type { Context } from "hono";
 import { serve } from "@hono/node-server";
 import { z } from 'zod';
 import Hanime from "./providers/hanime";
+import HentaiOcean from "./providers/hentai-ocean";
 import { SearchResultSchema, VideoSchema } from "./schema/hanime";
 import { InfoSchema, SearchAutocompleteSchema } from "./schema/r34";
 import { HentaiInfoSchema, HentaiSearchResultSchema, HentaiSourceSchema } from "./schema/hentai-haven";
@@ -206,6 +207,33 @@ app.get("/api/hanime/:id", async (c) => {
 app.get("/api/hanime/streams/:id", async (c) => {
     const id = idSchema.parse(c.req.param("id"));
     return await handleRequest(c, Hanime, "getEpisode", z.any(), id);
+});
+
+// HentaiOcean RSS catalogue, episode metadata, and publicly exposed MP4 mirrors.
+app.get("/api/hentaiocean/search/:query", async (c) => {
+  const query = c.req.param("query");
+  const page = Number(c.req.query("page") || 1);
+  const perPage = Number(c.req.query("perPage") || 40);
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(perPage) || perPage < 1 || perPage > 40) {
+    return c.json({ error: "page must be >= 1 and perPage must be between 1 and 40" }, 400);
+  }
+  return await handleRequest(c, HentaiOcean, "search", z.any(), query, page, perPage);
+});
+
+app.get("/api/hentaiocean/:slug", async (c) => {
+  const slug = c.req.param("slug");
+  return await handleRequest(c, HentaiOcean, "getInfo", z.any(), slug);
+});
+
+app.get("/api/hentaiocean/sources/:slug", async (c) => {
+  const slug = c.req.param("slug");
+  return await handleRequest(c, HentaiOcean, "getSources", z.array(z.object({
+    url: z.string().url(),
+    mimeType: z.literal("video/mp4"),
+    extension: z.literal("mp4"),
+    headers: z.record(z.string(), z.string()),
+    source: z.literal("hentaiocean"),
+  })), slug);
 });
 
 const port = Number(process.env.PORT || 3000);

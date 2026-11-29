@@ -133,8 +133,15 @@ const handleRequest = async <T>(c: Context, provider: any, method: string, schem
     if (error instanceof z.ZodError) {
       return c.json({ error: "Provider returned data in an unexpected format", details: error.issues }, 502);
     }
+    if (/HTTP 403/i.test(message)) {
+      return c.json({
+        error: "The upstream provider denied this detail or stream request. Search metadata may still be available.",
+        code: "UPSTREAM_ACCESS_DENIED",
+        retryable: false,
+      }, 503);
+    }
     if (/getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|fetch failed|temporarily unavailable/i.test(message)) {
-      return c.json({ error: "HAnime search provider is temporarily unreachable. Please retry shortly.", code: "UPSTREAM_UNAVAILABLE" }, 503);
+      return c.json({ error: "HAnime provider is temporarily unreachable. Please retry shortly.", code: "UPSTREAM_UNAVAILABLE", retryable: true }, 503);
     }
     return c.json({ error: "Provider request failed", details: message.slice(0, 300) }, 502);
   }

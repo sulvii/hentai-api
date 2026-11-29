@@ -216,9 +216,9 @@ export class HentaiHaven {
 
     $("li.wp-manga-chapter").each((i, el) => {
       const thumbnail = $(el).find("img").attr("src");
-      const id = `${$(el).find("a").attr("href")?.split("/")[4]}/${
-        $(el).find("a").attr("href")?.split("/")[5]
-      }`;
+      const episodeHref = $(el).find("a").attr("href") || "";
+      const episodePath = new URL(episodeHref, this.baseUrl).pathname.split("/").filter(Boolean);
+      const id = episodePath.slice(-2).join("/");
       const title = $(el).find("a").text().trim();
       const number = episodesLength - i;
       const released = $(el).find(".chapter-release-date").text().trim();

@@ -265,10 +265,36 @@ export class HentaiHaven {
     const pageResponse = await fetch(pageUrl);
     const pageHtml = await pageResponse.text();
 
-    const $page = load(pageHtml);
-    const iframeSrc = $page(".player_logic_item > iframe").attr("src");
+    if (!pageResponse.ok) {
+      throw new Error("HentaiHaven episode page returned HTTP " + pageResponse.status + ": " + pageUrl);
+    }
 
-    const iframeResponse = await fetch(iframeSrc!);
+    const $page = load(pageHtml);
+    // Player markup varies between episodes and may use lazy-loaded iframe attributes.
+    const iframe = $page(".player_logic_item iframe, #player iframe, .video-player iframe, iframe[src], iframe[data-src], iframe[data-lazy-src]").first();
+    const rawIframeSrc =
+      iframe.attr("src") ||
+      iframe.attr("data-src") ||
+      iframe.attr("data-lazy-src") ||
+      iframe.attr("data-url");
+
+    if (!rawIframeSrc) {
+      throw new Error("HentaiHaven episode page contains no playable iframe URL. The player markup may have changed or the player is unavailable.");
+    }
+
+    let iframeUrl: string;
+    try {
+      iframeUrl = new URL(rawIframeSrc, pageUrl).toString();
+    } catch {
+      throw new Error("HentaiHaven returned an invalid player iframe URL.");
+    }
+
+    const iframeResponse = await fetch(iframeUrl, {
+      headers: { "User-Agent": "Mozilla/5.0", "Referer": pageUrl },
+    });
+    if (!iframeResponse.ok) {
+      throw new Error("HentaiHaven player returned HTTP " + iframeResponse.status + ".");
+    }
     const iframeHtml = await iframeResponse.text();
 
     const $iframe = load(iframeHtml);

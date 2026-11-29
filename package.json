@@ -3,7 +3,8 @@
   "module": "src/index.ts",
   "type": "module",
   "devDependencies": {
-    "@types/luxon": "^3.4.2"
+    "@types/luxon": "^3.4.2",
+    "typescript": "^5.7.2"
   },
   "scripts": {
     "start": "tsx src/index.ts",
@@ -11,9 +12,7 @@
     "bot": "tsx src/telegram.ts",
     "bot:dev": "tsx watch src/telegram.ts"
   },
-  "peerDependencies": {
-    "typescript": "^5.0.0"
-  },
+  "peerDependencies": {},
   "dependencies": {
     "cheerio": "^1.0.0",
     "hono": "^4.6.16",
@@ -27,6 +26,6 @@
     "@types/node": "^22.10.2"
   },
   "engines": {
-    "node": ">=20"
+    "node": "22.x"
   }
 }

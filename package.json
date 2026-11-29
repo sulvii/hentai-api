@@ -23,7 +23,8 @@
     "tsx": "^4.19.2",
     "grammy": "^1.35.0",
     "ffmpeg-static": "^5.2.0",
-    "@types/node": "^22.10.2"
+    "@types/node": "^22.10.2",
+    "rss-parser": "^3.13.0"
   },
   "engines": {
     "node": "22.x"

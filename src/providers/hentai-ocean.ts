@@ -135,7 +135,7 @@ export default class HentaiOcean {
     });
 
     // Some pages expose the same download URL in structured/player markup rather than an anchor.
-    for (const match of html.matchAll(/https?:\\?\/\\?\/w1\\?\.hentaiocean\\?\.com\\?\/download\\?\/[^"'\\s<>]+/gi)) {
+    for (const match of html.matchAll(/https?:\/\/w1\.hentaiocean\.com\/download\/[^"'\s<>]+/gi)) {
       const raw = match[0].replace(/\\\//g, "/").replace(/&amp;/g, "&");
       try {
         const parsed = new URL(raw);
@@ -162,4 +162,5 @@ export default class HentaiOcean {
       throw new Error("HentaiOcean page did not expose an official /download/ MP4 link. No guessed video URL was used.");
     }
     return sources;
-  }}
+  }
+}

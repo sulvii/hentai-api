@@ -49,6 +49,7 @@ function validateSource(raw: string): string {
       /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) || host === "::1") {
     throw new Error("Private/local video source rejected");
   }
+  if (!u.hostname.includes(".") || !["http:", "https:"].includes(u.protocol)) throw new Error("Invalid provider video URL.");
   return u.toString();
 }
 type MediaSource = { url: string; headers?: Record<string,string>; label: string };
@@ -56,22 +57,41 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
   if (key.startsWith("hanime:")) {
     const slug = key.slice(7);
     if (!slug) throw new Error("Use hanime:<video-slug>");
-    const info = await hanime.getInfo(slug);
-    if ((info as any).metadataOnly) throw new Error("Hanime metadata is available but its video page is blocked; no downloadable stream was returned.");
+    // Fetch the signed public manifest first: hosted requests to the HTML page can return 403.
     const streams = await hanime.getEpisode(slug);
     const sources = streams.filter((s: any) => s.url && s.kind !== "premium_alert")
       .sort((a: any,b: any) => Number(b.height || 0)-Number(a.height || 0))
       .map((s: any) => ({ url: validateSource(String(s.url)), label: String(s.label || s.height || s.extension || "Hanime stream") }));
-    if (!sources.length) throw new Error("Hanime returned no downloadable stream URLs.");
-    return { title: String(info.title || slug), referer: "https://hanime.tv/", sources };
+    if (!sources.length) throw new Error("Hanime manifest returned no downloadable stream URLs for this exact slug.");
+    let title = slug;
+    try {
+      const info = await hanime.getInfo(slug);
+      title = String(info.title || slug);
+    } catch (error) {
+      // Metadata is optional for upload; a blocked HTML page must not discard a valid manifest.
+      console.warn("Hanime metadata unavailable; using slug as title:", String(error));
+    }
+    return { title, referer: "https://hanime.tv/", sources };
   }
   if (key.startsWith("hh:")) {
     const encodedEpisodePath = key.slice(3);
     if (!encodedEpisodePath) throw new Error("Use hh:<base64-encoded-episode-path> from HentaiHaven episode metadata.");
-    const decoded = Buffer.from(encodedEpisodePath, "base64").toString("utf8");
-    if (!decoded || decoded.includes("..") || decoded.startsWith("/") || decoded.includes("://")) throw new Error("Invalid HentaiHaven episode identifier.");
+    // Accept either the documented base64 episode ID or a readable anime/episode path.
+    let decoded = encodedEpisodePath;
+    if (!decoded.includes("/")) {
+      const normalized = encodedEpisodePath.replace(/-/g, "+").replace(/_/g, "/");
+      const padded = normalized + "=".repeat((4 - normalized.length % 4) % 4);
+      try {
+        const candidate = Buffer.from(padded, "base64").toString("utf8");
+        if (candidate.includes("/") && /^[\\w-]+\\/[\\w-]+$/.test(candidate)) decoded = candidate;
+      } catch { /* report the actionable format error below */ }
+    }
+    if (!/^[\\w-]+\\/[\\w-]+$/.test(decoded) || decoded.includes("..")) {
+      throw new Error("Invalid HentaiHaven ID. Use hh:<anime-slug>/<episode-slug> (example: hh:series-name/episode-1), or the base64 episode ID copied from provider metadata. A title like 'Overflow' alone is not an episode ID.");
+    }
     const info = await haven.fetchInfo(decoded.split("/")[0]);
-    const result = await haven.fetchSources(encodedEpisodePath);
+    const normalizedEpisodeId = Buffer.from(decoded, "utf8").toString("base64");
+    const result = await haven.fetchSources(normalizedEpisodeId);
     const sources = (result.sources || []).filter((s: any) => s.src)
       .map((s: any) => ({ url: validateSource(String(s.src)), label: String(s.label || s.type || "HentaiHaven source") }));
     if (!sources.length) throw new Error("HentaiHaven returned no downloadable video sources.");

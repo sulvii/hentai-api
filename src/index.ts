@@ -14,18 +14,32 @@ import { SearchResultSchema, VideoSchema } from "./schema/hanime";
 import { InfoSchema, SearchAutocompleteSchema } from "./schema/r34";
 import { HentaiInfoSchema, HentaiSearchResultSchema, HentaiSourceSchema } from "./schema/hentai-haven";
 
-const missingEnvVars = [];
-if(!process.env.REDIS_HOST) missingEnvVars.push("REDIS_HOST");
-if(!process.env.REDIS_PASSWORD) missingEnvVars.push("REDIS_PASSWORD");
+const redisUrl = process.env.REDIS_URL;
+const hasLegacyRedisConfig = Boolean(process.env.REDIS_HOST && process.env.REDIS_PASSWORD);
 
-if(missingEnvVars.length > 0) {
-  console.error(`Missing environment variables: ${missingEnvVars.join(', ')}`);
+if (!redisUrl && !hasLegacyRedisConfig) {
+  console.error("Missing Redis configuration. Set REDIS_URL (recommended) or both REDIS_HOST and REDIS_PASSWORD.");
   process.exit(1);
 }
 
-const redis = new Redis({
-    host: process.env.REDIS_HOST,
-    password: process.env.REDIS_PASSWORD
+// Heroku Key-Value Store supplies REDIS_URL as a rediss:// URL and requires TLS.
+const redis = redisUrl
+  ? new Redis(redisUrl, {
+      ...(redisUrl.startsWith("rediss://") ? { tls: { rejectUnauthorized: false } } : {}),
+      maxRetriesPerRequest: 3,
+      retryStrategy: (times) => Math.min(times * 1000, 10000),
+    })
+  : new Redis({
+      host: process.env.REDIS_HOST,
+      password: process.env.REDIS_PASSWORD,
+      maxRetriesPerRequest: 3,
+      retryStrategy: (times) => Math.min(times * 1000, 10000),
+    });
+
+// Always attach an error listener so connection failures are logged instead of
+// becoming unhandled EventEmitter errors. Never print the Redis URL/password.
+redis.on("error", (error) => {
+  console.error("Redis connection error:", error?.message ?? String(error ?? "Unknown Redis error"));
 });
 const mongoClient = process.env.MONGODB_URL ? new MongoClient(process.env.MONGODB_URL) : undefined;
 let db: Db | undefined;

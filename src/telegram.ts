@@ -45,13 +45,13 @@ const retry = async <T>(label: string, task: () => Promise<T>): Promise<T> => {
   throw last;
 };
 
-async function downloadVerified(url: string, referer: string) {
+async function downloadVerified(url: string, referer: string, sourceHeaders: Record<string, string> = {}) {
   const parsed = new URL(url);
-  if (parsed.protocol !== "https:" || !["hentaiocean.com", "www.hentaiocean.com"].includes(parsed.hostname)) {
+  if (parsed.protocol !== "https:" || !["hentaiocean.com", "www.hentaiocean.com", "w1.hentaiocean.com"].includes(parsed.hostname)) {
     throw new Error("Refusing video URL outside the approved HentaiOcean host");
   }
   const response = await retry("MP4 download", () => fetch(url, {
-    headers: { "User-Agent": "Mozilla/5.0", "Referer": referer, "Accept": "video/mp4,application/octet-stream;q=0.9,*/*;q=0.5" },
+    headers: { ...sourceHeaders, "User-Agent": sourceHeaders["User-Agent"] || "Mozilla/5.0", "Referer": referer, "Accept": sourceHeaders["Accept"] || "video/mp4,application/octet-stream;q=0.9,*/*;q=0.5" },
     signal: AbortSignal.timeout(120000),
   }));
   if (!response.ok || !response.body) throw new Error("Video server returned HTTP " + response.status);
@@ -111,7 +111,7 @@ async function uploadEpisode(slug: string, requestedBy: number) {
     let lastError: unknown;
     for (const source of sources) {
       try {
-        const downloaded = await downloadVerified(source.url, info.url);
+        const downloaded = await downloadVerified(source.url, info.url, source.headers);
         tempDir = downloaded.dir;
         await log(slug, "download_verified", { bytes: downloaded.size, mimeType: source.mimeType });
         await retry("Telegram sendVideo", async () => {

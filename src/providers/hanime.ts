@@ -8,27 +8,7 @@ export default class Hanime {
   private readonly SEARCH_URL = "https://search.htv-services.com";
 
   public async getRecent(page = 1, perPage = 10): Promise<PaginatedResult<SearchResult>> {
-    const response = await fetch(this.SEARCH_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        blacklist: [],
-        brands: [],
-        order_by: "created_at_unix",
-        page: page - 1,
-        tags: [],
-        search_text: "",
-        tags_mode: "AND",
-      }),
-    });
-
-    const data = (await response.json()) as {
-      page: number;
-      nbPages: number;
-      nbHits: number;
-      hitsPerPage: number;
-      hits: string;
-    };
+    const data = await this.fetchSearchPayload("", page);
 
     const allResults = (JSON.parse(data.hits) as RawSearchResult[]).map(mapToSearchResult);
     const startIndex = (page - 1) * perPage;
@@ -48,26 +28,7 @@ export default class Hanime {
   }
 
   public async search(query: string, page = 1, perPage = 10): Promise<PaginatedResult<SearchResult>> {
-    const response = await fetch(this.SEARCH_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        blacklist: [],
-        brands: [],
-        order_by: "created_at_unix",
-        page: page - 1,
-        tags: [],
-        search_text: query,
-        tags_mode: "AND",
-      }),
-    });
-    const data = (await response.json()) as {
-      page: number;
-      nbPages: number;
-      nbHits: number;
-      hitsPerPage: number;
-      hits: string;
-    };
+    const data = await this.fetchSearchPayload(query, page);
 
     const allResults = (JSON.parse(data.hits) as RawSearchResult[]).map(mapToSearchResult);
     const startIndex = (page - 1) * perPage;
@@ -83,6 +44,56 @@ export default class Hanime {
       page,
       results: results,
     };
+  }
+
+  private async fetchSearchPayload(query: string, page: number) {
+    const payload = {
+      blacklist: [],
+      brands: [],
+      order_by: "created_at_unix",
+      page: page - 1,
+      tags: [],
+      search_text: query,
+      tags_mode: "AND",
+    };
+    let lastError: unknown;
+
+    // Heroku can experience transient outbound DNS failures. Retry only a few
+    // times with bounded timeouts so an unavailable provider never hangs a dyno.
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try {
+        const response = await fetch(this.SEARCH_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          const detail = (await response.text()).slice(0, 300);
+          throw new Error(`HAnime search provider returned HTTP ${response.status}: ${detail}`);
+        }
+        const data = await response.json() as {
+          page: number; nbPages: number; nbHits: number; hitsPerPage: number; hits: string;
+        };
+        if (typeof data.hits !== "string") {
+          throw new Error("HAnime search provider returned an unexpected response (missing hits).");
+        }
+        return data;
+      } catch (error) {
+        lastError = error;
+        const message = error instanceof Error ? error.message : String(error);
+        const retryable = /getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|aborted|fetch failed/i.test(message);
+        if (!retryable || attempt === 3) break;
+        await new Promise((resolve) => setTimeout(resolve, attempt * 700));
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    const detail = lastError instanceof Error ? lastError.message : String(lastError ?? "Unknown provider error");
+    throw new Error(`HAnime search is temporarily unavailable after 3 attempts: ${detail}`);
   }
 
   public async getInfo(slug: string) {

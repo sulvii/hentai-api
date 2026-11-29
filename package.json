@@ -22,9 +22,11 @@
     "zod": "^3.24.1",
     "@hono/node-server": "^1.13.8",
     "tsx": "^4.19.2",
-    "grammy": "^1.35.0"
+    "grammy": "^1.35.0",
+    "ffmpeg-static": "^5.2.0",
+    "@types/node": "^22.10.2"
   },
   "engines": {
     "node": ">=20"
   }
-}
+}\n

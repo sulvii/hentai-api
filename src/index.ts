@@ -186,11 +186,24 @@ app.get("/api/hanime/streams/:id", async (c) => {
     return await handleRequest(c, Hanime, "getEpisode", z.any(), id);
 });
 
-const port = process.env.PORT || 3000;
+const port = Number(process.env.PORT || 3000);
 
-export default {
-  fetch: app.fetch,
-  port: port,
+// Start a real Node.js HTTP listener. Exporting a Bun-style default object
+// does not bind a port when this app is launched with tsx on Heroku.
+const startServer = async () => {
+  try {
+    await connectToDb();
+    const server = serve({ fetch: app.fetch, port }, (info) => {
+      console.log(`HTTP server listening on port ${info.port}`);
+    });
+    server.on("error", (error) => {
+      console.error("HTTP server error:", error?.message ?? String(error));
+      process.exit(1);
+    });
+  } catch (error) {
+    console.error("Application startup failed:", error);
+    process.exit(1);
+  }
 };
 
-connectToDb();
+void startServer();

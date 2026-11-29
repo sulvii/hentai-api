@@ -109,3 +109,13 @@ Contributions are highly appreciated! If you encounter any issues or have sugges
 ## License
 
 This project is licensed under the Apache License 2.0. See the [LICENSE](LICENSE) file for more information.
+
+## HentaiOcean API
+
+HentaiOcean RSS discovery and publicly exposed video-source metadata are available through:
+
+- `GET /api/hentaiocean/search/:query?page=1&perPage=40` — search RSS titles.
+- `GET /api/hentaiocean/:slug` — episode page metadata.
+- `GET /api/hentaiocean/sources/:slug` — supported MP4 mirror URLs and the request headers needed by a compatible client.
+
+The source route only reports mirrors exposed by the episode's public embed metadata. It does not bypass login, DRM, paywalls, geographic restrictions, or upstream access controls. A returned URL is not a guarantee that the upstream server will permit downloading; clients should verify the response status and content type before attempting to process media.

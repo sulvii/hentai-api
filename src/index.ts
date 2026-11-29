@@ -7,7 +7,7 @@ import { logger } from "hono/logger";
 import Redis from "ioredis";
 import { MongoClient, Db, Collection } from "mongodb";
 import type { Context } from "hono";
-import { getConnInfo } from "hono/bun";
+import { serve } from "@hono/node-server";
 import { z } from 'zod';
 import Hanime from "./providers/hanime";
 import { SearchResultSchema, VideoSchema } from "./schema/hanime";
@@ -113,10 +113,11 @@ const apiKeyAuth = async (c: Context): Promise<Response | void> => {
 const handleRequest = async <T>(c: Context, provider: any, method: string, schema: z.ZodSchema<any>, ...args: any[]): Promise<Response> => {
   try {
     const apiKeyResult = await apiKeyAuth(c);
-    const conninfo = await getConnInfo(c);
+    const forwardedFor = c.req.header("x-forwarded-for");
+    const clientIp = forwardedFor?.split(",")[0]?.trim() || c.req.header("x-real-ip") || "unknown";
     const limit = apiKeyResult ? 1500 : 15;
     const ttl = 60;
-    const rateLimitKey = `${provider.name}-${method}-${conninfo.remote.address}-${conninfo.remote.port}`;
+    const rateLimitKey = `${provider.name}-${method}-${clientIp}`;
     const rateLimited = await rateLimit(c, rateLimitKey, limit, ttl);
     if (rateLimited) return rateLimited;
 

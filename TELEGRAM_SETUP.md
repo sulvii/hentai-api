@@ -24,7 +24,7 @@ npm run bot
 - `/test <episode-slug>` — manually resolve source, download, validate MP4 signature/size, and upload once.
 - `/status` — show recent upload states.
 
-The worker rejects non-HTTPS or off-domain HentaiOcean source URLs, rejects HTML/API responses, checks the MP4 `ftyp` signature, enforces a file-size limit, retries transient operations, and stores completed uploads in MongoDB under a unique episode key.
+HentaiOcean has been removed because its download source could not be reliably verified. The Telegram worker must only use verified, supported Hanime or HentaiHaven sources. It rejects HTML/API responses, checks MP4 signatures, enforces a file-size limit, retries transient operations, and stores completed uploads in MongoDB under a unique episode key.
 
 ## Safety / rollout
 

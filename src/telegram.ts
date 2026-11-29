@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import HentaiOcean from "./providers/hentai-ocean";
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const mongoUrl = process.env.MONGODB_URL;
@@ -19,7 +18,6 @@ if (!mongoUrl) throw new Error("Missing MONGODB_URL (persistent duplicate preven
 if (!admins.size) throw new Error("Set TELEGRAM_ADMIN_IDS to your numeric Telegram user ID(s)");
 
 const client = new MongoClient(mongoUrl);
-const provider = new HentaiOcean();
 const db = client.db();
 const mappings = db.collection<{ slug: string; channelId: string }>("telegram_channel_mappings");
 const jobs = db.collection("telegram_upload_jobs");
@@ -79,64 +77,10 @@ async function downloadVerified(url: string, referer: string, sourceHeaders: Rec
 }
 
 async function uploadEpisode(slug: string, requestedBy: number) {
+  void requestedBy;
   const mapping = await mappings.findOne({ slug });
   if (!mapping) throw new Error("No destination mapped. Use /map <episode-slug> <channel-id> first.");
-  const existing = await jobs.findOne({ slug, status: "completed" });
-  if (existing) throw new Error("Already uploaded; duplicate prevented.");
-  // Claim the unique slug atomically. Never upsert against a filtered query:
-  // that can collide with an existing completed/processing document.
-  const prior = await jobs.findOne({ slug });
-  if (prior?.status === "completed") throw new Error("Already uploaded; duplicate prevented.");
-  if (prior?.status === "processing") throw new Error("This episode is already being processed.");
-  if (prior) {
-    const reclaimed = await jobs.updateOne(
-      { _id: prior._id, status: "failed" },
-      { $set: { status: "processing", channelId: mapping.channelId, requestedBy, updatedAt: new Date() } },
-    );
-    if (reclaimed.modifiedCount !== 1) throw new Error("This episode is already being processed.");
-  } else {
-    try {
-      await jobs.insertOne({ slug, status: "processing", channelId: mapping.channelId, requestedBy, createdAt: new Date(), updatedAt: new Date() });
-    } catch (error: any) {
-      if (error?.code === 11000) throw new Error("This episode is already being processed.");
-      throw error;
-    }
-  }
-  let tempDir: string | undefined;
-  try {
-    await log(slug, "source_lookup_started");
-    const info = await provider.getInfo(slug);
-    const sources = await retry("source lookup", () => provider.getSources(slug));
-    let uploaded = false;
-    let lastError: unknown;
-    for (const source of sources) {
-      try {
-        const downloaded = await downloadVerified(source.url, info.url, source.headers);
-        tempDir = downloaded.dir;
-        await log(slug, "download_verified", { bytes: downloaded.size, mimeType: source.mimeType });
-        await retry("Telegram sendVideo", async () => {
-          await bot!.api.sendVideo(mapping.channelId, new InputFile(downloaded.file), {
-            caption: info.title.slice(0, 900),
-            supports_streaming: true,
-          });
-        });
-        await jobs.updateOne({ slug }, { $set: { status: "completed", completedAt: new Date(), sizeBytes: downloaded.size, title: info.title } });
-        await log(slug, "telegram_upload_completed", { channelId: mapping.channelId, bytes: downloaded.size });
-        uploaded = true;
-        break;
-      } catch (error) {
-        lastError = error;
-        await log(slug, "source_attempt_failed", { message: String(error) });
-      } finally {
-        if (tempDir) { await rm(tempDir, { recursive: true, force: true }); tempDir = undefined; }
-      }
-    }
-    if (!uploaded) throw lastError || new Error("No working MP4 source");
-  } catch (error) {
-    await jobs.updateOne({ slug }, { $set: { status: "failed", lastError: String(error), updatedAt: new Date() } });
-    await log(slug, "upload_failed", { message: String(error) });
-    throw error;
-  }
+  throw new Error("HentaiOcean has been removed because its download source could not be reliably downloaded and verified. Telegram uploads from Hanime/HentaiHaven are not yet connected to this worker; no upload was attempted.");
 }
 
 bot!.command("start", async ctx => ctx.reply("HAnimeNew Telegram uploader is online. Admin commands: /map, /test, /status."));

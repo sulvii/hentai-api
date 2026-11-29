@@ -143,6 +143,17 @@ const handleRequest = async <T>(c: Context, provider: any, method: string, schem
 const querySchema = z.string().min(1);
 const idSchema = z.string().min(1);
 
+// HAnime.search returns a paginated envelope, not a single SearchResult.
+const HanimeSearchPageSchema = z.object({
+  results: z.array(SearchResultSchema),
+  total: z.number(),
+  page: z.number(),
+  pages: z.number(),
+  next: z.number(),
+  previous: z.number(),
+  hasNextPage: z.boolean(),
+});
+
 app.get("/api/hh/search/:query", async (c) => {
   const query = querySchema.parse(c.req.param("query"));
   return await handleRequest(c, HentaiHaven, "fetchSearchResult", HentaiSearchResultSchema, query);
@@ -177,7 +188,7 @@ app.get("/api/r34/:id", async (c) => {
 app.get("/api/hanime/search/:query", async (c) => {
     const query = querySchema.parse(c.req.param("query"));
 
-    return await handleRequest(c, Hanime, "search", SearchResultSchema, query);
+    return await handleRequest(c, Hanime, "search", HanimeSearchPageSchema, query);
 });
 
 app.get("/api/hanime/:id", async (c) => {

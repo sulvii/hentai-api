@@ -9,6 +9,7 @@ import type { Context } from "hono";
 import { serve } from "@hono/node-server";
 import { z } from 'zod';
 import Hanime from "./providers/hanime";
+import { RssFeeds } from "./providers/rss";
 import { SearchResultSchema, VideoSchema } from "./schema/hanime";
 import { InfoSchema, SearchAutocompleteSchema } from "./schema/r34";
 import { HentaiInfoSchema, HentaiSearchResultSchema, HentaiSourceSchema } from "./schema/hentai-haven";
@@ -129,6 +130,25 @@ const handleRequest = async <T>(c: Context, provider: any, method: string, schem
     return c.json({ error: "Provider request failed", details: message.slice(0, 300) }, 502);
   }
 };
+
+const rssFeeds = new RssFeeds();
+
+app.get("/api/rss/feeds", (c) => {
+  return c.json({ feeds: rssFeeds.list(), configured: rssFeeds.list().length });
+});
+
+app.get("/api/rss/latest", async (c) => {
+  const rawLimit = Number(c.req.query("limit") || 30);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 30;
+  try {
+    const items = await rssFeeds.latest(limit);
+    return c.json({ count: items.length, items });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("RSS discovery failed:", message);
+    return c.json({ error: "RSS discovery failed", details: message.slice(0, 500) }, 502);
+  }
+});
 
 const querySchema = z.string().min(1);
 const idSchema = z.string().min(1);

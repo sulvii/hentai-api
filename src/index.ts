@@ -4,43 +4,25 @@ import { Rule34 } from "./providers/rule34";
 import { prettyJSON } from "hono/pretty-json";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
-import Redis from "ioredis";
 import { MongoClient, Db, Collection } from "mongodb";
 import type { Context } from "hono";
 import { serve } from "@hono/node-server";
 import { z } from 'zod';
 import Hanime from "./providers/hanime";
+import HentaiOcean from "./providers/hentai-ocean";
 import { SearchResultSchema, VideoSchema } from "./schema/hanime";
 import { InfoSchema, SearchAutocompleteSchema } from "./schema/r34";
 import { HentaiInfoSchema, HentaiSearchResultSchema, HentaiSourceSchema } from "./schema/hentai-haven";
 
-const redisUrl = process.env.REDIS_URL;
-const hasLegacyRedisConfig = Boolean(process.env.REDIS_HOST && process.env.REDIS_PASSWORD);
+// Redis-free, per-process cache and rate limiter.
+// State is intentionally ephemeral; persistent upload state lives in MongoDB.
+type CacheEntry = { value: unknown; expiresAt: number };
+type RateEntry = { count: number; expiresAt: number };
+const responseCache = new Map<string, CacheEntry>();
+const rateCounters = new Map<string, RateEntry>();
+const CACHE_TTL_MS = 60 * 60 * 1000;
+const RATE_TTL_MS = 60 * 1000;
 
-if (!redisUrl && !hasLegacyRedisConfig) {
-  console.error("Missing Redis configuration. Set REDIS_URL (recommended) or both REDIS_HOST and REDIS_PASSWORD.");
-  process.exit(1);
-}
-
-// Heroku Key-Value Store supplies REDIS_URL as a rediss:// URL and requires TLS.
-const redis = redisUrl
-  ? new Redis(redisUrl, {
-      ...(redisUrl.startsWith("rediss://") ? { tls: { rejectUnauthorized: false } } : {}),
-      maxRetriesPerRequest: 3,
-      retryStrategy: (times) => Math.min(times * 1000, 10000),
-    })
-  : new Redis({
-      host: process.env.REDIS_HOST,
-      password: process.env.REDIS_PASSWORD,
-      maxRetriesPerRequest: 3,
-      retryStrategy: (times) => Math.min(times * 1000, 10000),
-    });
-
-// Always attach an error listener so connection failures are logged instead of
-// becoming unhandled EventEmitter errors. Never print the Redis URL/password.
-redis.on("error", (error) => {
-  console.error("Redis connection error:", error?.message ?? String(error ?? "Unknown Redis error"));
-});
 const mongoClient = process.env.MONGODB_URL ? new MongoClient(process.env.MONGODB_URL) : undefined;
 let db: Db | undefined;
 let apiKeyCollection: Collection | undefined;
@@ -63,38 +45,40 @@ app.get("/", (c) => {
   return c.text("Welcome to Hentai API!");
 });
 
-const rateLimit = async (c: Context, key: string, limit: number, ttl: number): Promise<Response | void> => {
-  const count = await redis.incr(key);
-  if (count > limit) {
-    return c.json({ error: "Rate limit exceeded" }, 429);
+const rateLimit = async (c: Context, key: string, limit: number, ttlSeconds: number): Promise<Response | void> => {
+  const now = Date.now();
+  const ttl = ttlSeconds * 1000;
+  const current = rateCounters.get(key);
+  if (!current || current.expiresAt <= now) {
+    rateCounters.set(key, { count: 1, expiresAt: now + ttl });
+    return;
   }
-  await redis.expire(key, ttl);
+  current.count += 1;
+  if (current.count > limit) return c.json({ error: "Rate limit exceeded" }, 429);
 };
 
 const cache = async <T extends object>(c: Context, key: string, fetcher: () => Promise<T>): Promise<Response> => {
-  const cached = await redis.get(key);
-  if (cached) {
-    try {
-      const data = JSON.parse(cached) as T;
-      if (data === null || data === undefined || Object.keys(data).length === 0 || (Array.isArray(data) && data.length === 0) || (typeof data === 'string' && (data as string).trim() === '')) {
-        await redis.del(key);
-        const freshData = await fetcher();
-        await redis.set(key, JSON.stringify(freshData), 'EX', 3600);
-        return c.json(freshData);
-      }
-      return c.json(data);
-    } catch (error) {
-      await redis.del(key);
-      const freshData = await fetcher();
-      await redis.set(key, JSON.stringify(freshData), 'EX', 3600);
-      return c.json(freshData);
+  const now = Date.now();
+  const cached = responseCache.get(key);
+  if (cached && cached.expiresAt > now) return c.json(cached.value);
+  if (cached) responseCache.delete(key);
+
+  const data = await fetcher();
+  const isEmpty = data === null || data === undefined ||
+    (Array.isArray(data) && data.length === 0) ||
+    (typeof data === "object" && !Array.isArray(data) && Object.keys(data).length === 0) ||
+    (typeof data === "string" && data.trim() === "");
+  if (!isEmpty) responseCache.set(key, { value: data, expiresAt: now + CACHE_TTL_MS });
+
+  // Bound memory on small dynos; expired entries are discarded first.
+  if (responseCache.size > 500) {
+    for (const [entryKey, entry] of responseCache) {
+      if (entry.expiresAt <= now || responseCache.size > 450) responseCache.delete(entryKey);
     }
   }
-  const data = await fetcher();
-  if (data === null || data === undefined || Object.keys(data).length === 0 || (Array.isArray(data) && data.length === 0) || (typeof data === 'string' && (data as string).trim() === '')) {
-    return c.json(data);
+  if (rateCounters.size > 2000) {
+    for (const [entryKey, entry] of rateCounters) if (entry.expiresAt <= now) rateCounters.delete(entryKey);
   }
-  await redis.set(key, JSON.stringify(data), 'EX', 3600);
   return c.json(data);
 };
 
@@ -206,6 +190,33 @@ app.get("/api/hanime/:id", async (c) => {
 app.get("/api/hanime/streams/:id", async (c) => {
     const id = idSchema.parse(c.req.param("id"));
     return await handleRequest(c, Hanime, "getEpisode", z.any(), id);
+});
+
+// HentaiOcean RSS catalogue, episode metadata, and publicly exposed MP4 mirrors.
+app.get("/api/hentaiocean/search/:query", async (c) => {
+  const query = c.req.param("query");
+  const page = Number(c.req.query("page") || 1);
+  const perPage = Number(c.req.query("perPage") || 40);
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(perPage) || perPage < 1 || perPage > 40) {
+    return c.json({ error: "page must be >= 1 and perPage must be between 1 and 40" }, 400);
+  }
+  return await handleRequest(c, HentaiOcean, "search", z.any(), query, page, perPage);
+});
+
+app.get("/api/hentaiocean/:slug", async (c) => {
+  const slug = c.req.param("slug");
+  return await handleRequest(c, HentaiOcean, "getInfo", z.any(), slug);
+});
+
+app.get("/api/hentaiocean/sources/:slug", async (c) => {
+  const slug = c.req.param("slug");
+  return await handleRequest(c, HentaiOcean, "getSources", z.array(z.object({
+    url: z.string().url(),
+    mimeType: z.literal("video/mp4"),
+    extension: z.literal("mp4"),
+    headers: z.record(z.string(), z.string()),
+    source: z.literal("hentaiocean"),
+  })), slug);
 });
 
 const port = Number(process.env.PORT || 3000);

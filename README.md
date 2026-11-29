@@ -2,7 +2,7 @@
 
 [![GitHub Issues](https://img.shields.io/github/issues/shimizudev/hentai-api)](https://github.com/shimizudev/hentai-api/issues) [![License](https://img.shields.io/github/license/shimizudev/hentai-api)](https://github.com/shimizudev/hentai-api/blob/main/LICENSE)
 
-A versatile API that scrapes data from multiple providers, offering a wide range of content.
+A versatile API that scrapes data from multiple providers, offering a wide range of content. The Heroku API runtime does not require Redis; it uses bounded in-process caching and rate limiting. The Telegram worker uses MongoDB for persistent mappings and duplicate protection.
 
 ## Providers
 - [x] **Hentai Anime**
@@ -41,10 +41,9 @@ bun install
 ### Configuration
 Create a `.env` file in the root directory of the project and add the following variables:
 ```bash
-MONGODB_URL=mongodb://localhost:27017/hentai-api # Not required
-# REDIS. You can use upstash redis for free. This is required for running the API. Will be optional in the future.
-REDIS_HOST=localhost # Required.
-REDIS_PASSWORD=password # Required
+MONGODB_URL=mongodb://localhost:27017/hentai-api # Optional for API; required by Telegram worker for persistent mappings and duplicate protection
+TELEGRAM_BOT_TOKEN=your_bot_token # Required for Telegram worker
+TELEGRAM_ADMIN_IDS=123456789 # Required for Telegram worker
 ```
 
 ### Running the API
@@ -90,8 +89,8 @@ docker build -t hentai-api .
 Create a `.env` file in the root directory of the project and add the following variables:
 ```bash
 MONGODB_URL=mongodb://localhost:27017/hentai-api
-REDIS_HOST=localhost
-REDIS_PASSWORD=password
+TELEGRAM_BOT_TOKEN=your_bot_token
+TELEGRAM_ADMIN_IDS=123456789
 ```
 **Note:** You can also pass these environment variables directly to the `docker run` command.
 
@@ -109,3 +108,13 @@ Contributions are highly appreciated! If you encounter any issues or have sugges
 ## License
 
 This project is licensed under the Apache License 2.0. See the [LICENSE](LICENSE) file for more information.
+
+## HentaiOcean API
+
+HentaiOcean RSS discovery and publicly exposed video-source metadata are available through:
+
+- `GET /api/hentaiocean/search/:query?page=1&perPage=40` — search RSS titles.
+- `GET /api/hentaiocean/:slug` — episode page metadata.
+- `GET /api/hentaiocean/sources/:slug` — supported MP4 mirror URLs and the request headers needed by a compatible client.
+
+The source route only reports mirrors exposed by the episode's public embed metadata. It does not bypass login, DRM, paywalls, geographic restrictions, or upstream access controls. A returned URL is not a guarantee that the upstream server will permit downloading; clients should verify the response status and content type before attempting to process media.

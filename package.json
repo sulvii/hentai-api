@@ -7,7 +7,9 @@
   },
   "scripts": {
     "start": "tsx src/index.ts",
-    "dev": "tsx watch src/index.ts"
+    "dev": "tsx watch src/index.ts",
+    "bot": "tsx src/telegram.ts",
+    "bot:dev": "tsx watch src/telegram.ts"
   },
   "peerDependencies": {
     "typescript": "^5.0.0"
@@ -15,12 +17,12 @@
   "dependencies": {
     "cheerio": "^1.0.0",
     "hono": "^4.6.16",
-    "ioredis": "^5.4.2",
     "luxon": "^3.5.0",
     "mongodb": "^6.12.0",
     "zod": "^3.24.1",
     "@hono/node-server": "^1.13.8",
-    "tsx": "^4.19.2"
+    "tsx": "^4.19.2",
+    "grammy": "^1.35.0"
   },
   "engines": {
     "node": ">=20"

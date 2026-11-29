@@ -8,15 +8,19 @@ import ffmpegPath from "ffmpeg-static";
 import Hanime from "./providers/hanime";
 import { HentaiHaven } from "./providers/hentai-haven";
 
+console.log("[worker] boot", { node: process.version, platform: process.platform });
+process.on("uncaughtException", error => { console.error("[worker] uncaught exception:", error); process.exit(1); });
+process.on("unhandledRejection", reason => { console.error("[worker] unhandled rejection:", reason); process.exit(1); });
+
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const mongoUrl = process.env.MONGODB_URL;
 const admins = new Set((process.env.TELEGRAM_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean));
 const maxBytes = Number(process.env.TELEGRAM_MAX_VIDEO_BYTES || 1900 * 1024 * 1024);
 const bot = token ? new Bot(token) : undefined;
-if (!token) throw new Error("Missing TELEGRAM_BOT_TOKEN");
-if (!mongoUrl) throw new Error("Missing MONGODB_URL");
-if (!admins.size) throw new Error("Set TELEGRAM_ADMIN_IDS to numeric Telegram user ID(s)");
-if (!ffmpegPath) throw new Error("FFmpeg binary is unavailable; check ffmpeg-static install");
+if (!token) { console.error("[worker] startup blocked: missing TELEGRAM_BOT_TOKEN"); process.exit(1); }
+if (!mongoUrl) { console.error("[worker] startup blocked: missing MONGODB_URL"); process.exit(1); }
+if (!admins.size) { console.error("[worker] startup blocked: missing TELEGRAM_ADMIN_IDS"); process.exit(1); }
+if (!ffmpegPath) { console.error("[worker] startup blocked: ffmpeg-static binary unavailable"); process.exit(1); }
 
 const client = new MongoClient(mongoUrl);
 const db = client.db();

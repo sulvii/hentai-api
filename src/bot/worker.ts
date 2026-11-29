@@ -56,7 +56,8 @@ async function say(chatId: number, text: string) {
 
 async function shorten(url: string, domain?: string): Promise<string> {
   const key = process.env.SHORTENER_API_KEY;
-  if (!key) throw new Error("SHORTENER_API_KEY is not configured.");
+  // Shortener is optional during initial testing; publish the direct Telegram deep link.
+  if (!key) return url;
   const response = await fetch("https://api.dub.co/links", {
     method: "POST",
     headers: { "content-type": "application/json", Authorization: `Bearer ${key}` },

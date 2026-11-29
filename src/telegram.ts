@@ -83,12 +83,25 @@ async function uploadEpisode(slug: string, requestedBy: number) {
   if (!mapping) throw new Error("No destination mapped. Use /map <episode-slug> <channel-id> first.");
   const existing = await jobs.findOne({ slug, status: "completed" });
   if (existing) throw new Error("Already uploaded; duplicate prevented.");
-  const lock = await jobs.findOneAndUpdate(
-    { slug, status: { $nin: ["completed", "processing"] } },
-    { $set: { status: "processing", channelId: mapping.channelId, requestedBy, updatedAt: new Date() }, $setOnInsert: { createdAt: new Date() } },
-    { upsert: true, returnDocument: "after" },
-  );
-  if (!lock) throw new Error("This episode is already being processed.");
+  // Claim the unique slug atomically. Never upsert against a filtered query:
+  // that can collide with an existing completed/processing document.
+  const prior = await jobs.findOne({ slug });
+  if (prior?.status === "completed") throw new Error("Already uploaded; duplicate prevented.");
+  if (prior?.status === "processing") throw new Error("This episode is already being processed.");
+  if (prior) {
+    const reclaimed = await jobs.updateOne(
+      { _id: prior._id, status: "failed" },
+      { $set: { status: "processing", channelId: mapping.channelId, requestedBy, updatedAt: new Date() } },
+    );
+    if (reclaimed.modifiedCount !== 1) throw new Error("This episode is already being processed.");
+  } else {
+    try {
+      await jobs.insertOne({ slug, status: "processing", channelId: mapping.channelId, requestedBy, createdAt: new Date(), updatedAt: new Date() });
+    } catch (error: any) {
+      if (error?.code === 11000) throw new Error("This episode is already being processed.");
+      throw error;
+    }
+  }
   let tempDir: string | undefined;
   try {
     await log(slug, "source_lookup_started");

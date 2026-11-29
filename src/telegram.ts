@@ -1,27 +1,30 @@
 import { Bot, InputFile } from "grammy";
 import { MongoClient } from "mongodb";
-import { createWriteStream } from "node:fs";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { spawn } from "node:child_process";
+import ffmpegPath from "ffmpeg-static";
+import Hanime from "./providers/hanime";
+import { HentaiHaven } from "./providers/hentai-haven";
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const mongoUrl = process.env.MONGODB_URL;
 const admins = new Set((process.env.TELEGRAM_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean));
 const maxBytes = Number(process.env.TELEGRAM_MAX_VIDEO_BYTES || 1900 * 1024 * 1024);
 const bot = token ? new Bot(token) : undefined;
-
 if (!token) throw new Error("Missing TELEGRAM_BOT_TOKEN");
-if (!mongoUrl) throw new Error("Missing MONGODB_URL (persistent duplicate prevention requires MongoDB)");
-if (!admins.size) throw new Error("Set TELEGRAM_ADMIN_IDS to your numeric Telegram user ID(s)");
+if (!mongoUrl) throw new Error("Missing MONGODB_URL");
+if (!admins.size) throw new Error("Set TELEGRAM_ADMIN_IDS to numeric Telegram user ID(s)");
+if (!ffmpegPath) throw new Error("FFmpeg binary is unavailable; check ffmpeg-static install");
 
 const client = new MongoClient(mongoUrl);
 const db = client.db();
 const mappings = db.collection<{ slug: string; channelId: string }>("telegram_channel_mappings");
 const jobs = db.collection("telegram_upload_jobs");
 const logs = db.collection("telegram_upload_logs");
+const hanime = new Hanime();
+const haven = new HentaiHaven("https://hentaihaven.xxx");
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const log = async (slug: string, event: string, details: Record<string, unknown> = {}) => {
@@ -30,93 +33,159 @@ const log = async (slug: string, event: string, details: Record<string, unknown>
   await logs.insertOne(entry);
 };
 const isAdmin = (ctx: any) => admins.has(String(ctx.from?.id ?? ""));
-const retry = async <T>(label: string, task: () => Promise<T>): Promise<T> => {
+async function retry<T>(label: string, task: () => Promise<T>): Promise<T> {
   let last: unknown;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try { return await task(); }
-    catch (error) {
-      last = error;
-      console.error(label + " attempt " + attempt + " failed:", error);
-      if (attempt < 3) await sleep(attempt * 2000);
-    }
+    catch (error) { last = error; console.error(label + " attempt " + attempt + " failed:", error); if (attempt < 3) await sleep(attempt * 2000); }
   }
   throw last;
-};
-
-async function downloadVerified(url: string, referer: string, sourceHeaders: Record<string, string> = {}) {
-  const parsed = new URL(url);
-  if (parsed.protocol !== "https:" || !["hentaiocean.com", "www.hentaiocean.com", "w1.hentaiocean.com"].includes(parsed.hostname)) {
-    throw new Error("Refusing video URL outside the approved HentaiOcean host");
+}
+function validateSource(raw: string): string {
+  const u = new URL(raw);
+  if (u.protocol !== "https:" || u.username || u.password) throw new Error("Only public HTTPS video sources are accepted");
+  const host = u.hostname.toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+      /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) || host === "::1") {
+    throw new Error("Private/local video source rejected");
   }
-  const response = await retry("MP4 download", () => fetch(url, {
-    headers: { ...sourceHeaders, "User-Agent": sourceHeaders["User-Agent"] || "Mozilla/5.0", "Referer": referer, "Accept": sourceHeaders["Accept"] || "video/mp4,application/octet-stream;q=0.9,*/*;q=0.5" },
-    signal: AbortSignal.timeout(120000),
-  }));
-  if (!response.ok || !response.body) throw new Error("Video server returned HTTP " + response.status);
-  const type = (response.headers.get("content-type") || "").toLowerCase();
-  if (type.includes("text/html") || type.includes("application/json")) throw new Error("Source returned a webpage/API response, not video");
-  const length = Number(response.headers.get("content-length") || 0);
-  if (length > maxBytes) throw new Error("Video exceeds TELEGRAM_MAX_VIDEO_BYTES");
+  return u.toString();
+}
+type MediaSource = { url: string; headers?: Record<string,string>; label: string };
+async function resolveSources(key: string): Promise<{ title: string; referer: string; sources: MediaSource[] }> {
+  if (key.startsWith("hanime:")) {
+    const slug = key.slice(7);
+    if (!slug) throw new Error("Use hanime:<video-slug>");
+    const info = await hanime.getInfo(slug);
+    if ((info as any).metadataOnly) throw new Error("Hanime metadata is available but its video page is blocked; no downloadable stream was returned.");
+    const streams = await hanime.getEpisode(slug);
+    const sources = streams.filter((s: any) => s.url && s.kind !== "premium_alert")
+      .sort((a: any,b: any) => Number(b.height || 0)-Number(a.height || 0))
+      .map((s: any) => ({ url: validateSource(String(s.url)), label: String(s.label || s.height || s.extension || "Hanime stream") }));
+    if (!sources.length) throw new Error("Hanime returned no downloadable stream URLs.");
+    return { title: String(info.title || slug), referer: "https://hanime.tv/", sources };
+  }
+  if (key.startsWith("hh:")) {
+    const encodedEpisodePath = key.slice(3);
+    if (!encodedEpisodePath) throw new Error("Use hh:<base64-encoded-episode-path> from HentaiHaven episode metadata.");
+    const decoded = Buffer.from(encodedEpisodePath, "base64").toString("utf8");
+    if (!decoded || decoded.includes("..") || decoded.startsWith("/") || decoded.includes("://")) throw new Error("Invalid HentaiHaven episode identifier.");
+    const info = await haven.fetchInfo(decoded.split("/")[0]);
+    const result = await haven.fetchSources(encodedEpisodePath);
+    const sources = (result.sources || []).filter((s: any) => s.src)
+      .map((s: any) => ({ url: validateSource(String(s.src)), label: String(s.label || s.type || "HentaiHaven source") }));
+    if (!sources.length) throw new Error("HentaiHaven returned no downloadable video sources.");
+    return { title: String(info.title || decoded), referer: "https://hentaihaven.xxx/", sources };
+  }
+  throw new Error("Provider key required. Use hanime:<slug> or hh:<base64-episode-id>. HentaiOcean is removed.");
+}
+function runFfmpeg(args: string[], timeoutMs = 45 * 60 * 1000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpegPath!, args, { stdio: ["ignore","ignore","pipe"] });
+    let stderr = "";
+    child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-12000); });
+    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("FFmpeg conversion timed out")); }, timeoutMs);
+    child.on("error", error => { clearTimeout(timer); reject(error); });
+    child.on("close", code => { clearTimeout(timer); if (code === 0) resolve(); else reject(new Error("FFmpeg failed (" + code + "): " + stderr.slice(-1800))); });
+  });
+}
+async function downloadConvert(source: MediaSource, referer: string) {
   const dir = await mkdtemp(join(tmpdir(), "hanimenew-"));
-  const file = join(dir, "episode.mp4");
+  const output = join(dir, "episode.mp4");
+  const headers = { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125 Safari/537.36", "Referer": referer, ...(source.headers || {}) };
+  const headerText = Object.entries(headers).map(([k,v]) => k + ": " + v + "\r\n").join("");
+  const baseArgs = ["-hide_banner","-nostdin","-y","-loglevel","warning","-headers",headerText,"-i",source.url];
   try {
-    await pipeline(Readable.fromWeb(response.body as any), createWriteStream(file));
-    const info = await stat(file);
-    if (info.size < 1024 * 1024 || info.size > maxBytes) throw new Error("Downloaded file size is invalid: " + info.size);
-    const { open } = await import("node:fs/promises");
-    const handle = await open(file, "r");
+    await log(source.label, "ffmpeg_conversion_started", { source: new URL(source.url).hostname });
+    // First try a fast stream-copy/remux; only transcode when the source codecs/container require it.
+    try {
+      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c","copy","-movflags","+faststart","-bsf:a","aac_adtstoasc",output]);
+    } catch (copyError) {
+      await rm(output, { force: true });
+      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-b:a","128k","-movflags","+faststart","-max_muxing_queue_size","2048",output]);
+    }
+    const info = await stat(output);
+    if (info.size < 1024 * 1024 || info.size > maxBytes) throw new Error("Converted video size is invalid or exceeds TELEGRAM_MAX_VIDEO_BYTES: " + info.size);
+    const handle = await open(output, "r");
     const header = Buffer.alloc(16);
     await handle.read(header, 0, 16, 0);
     await handle.close();
-    if (header.toString("ascii", 4, 8) !== "ftyp") throw new Error("Downloaded file does not have an MP4 ftyp signature");
-    return { dir, file, size: info.size };
+    if (header.toString("ascii",4,8) !== "ftyp") throw new Error("FFmpeg output is not a valid MP4 file");
+    return { dir, file: output, size: info.size };
   } catch (error) {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive:true, force:true });
     throw error;
   }
 }
-
-async function uploadEpisode(slug: string, requestedBy: number) {
-  void requestedBy;
-  const mapping = await mappings.findOne({ slug });
-  if (!mapping) throw new Error("No destination mapped. Use /map <episode-slug> <channel-id> first.");
-  throw new Error("HentaiOcean has been removed because its download source could not be reliably downloaded and verified. Telegram uploads from Hanime/HentaiHaven are not yet connected to this worker; no upload was attempted.");
-}
-
-bot!.command("start", async ctx => ctx.reply("HAnimeNew Telegram uploader is online. Admin commands: /map, /test, /status."));
-bot!.command("map", async ctx => {
-  if (!isAdmin(ctx)) return ctx.reply("Not authorized.");
-  const parts = ctx.match.trim().split(/\s+/);
-  if (parts.length !== 2) return ctx.reply("Usage: /map <episode-slug> <channel-id>");
-  const [slug, channelId] = parts;
-  await mappings.updateOne({ slug }, { $set: { slug, channelId, updatedAt: new Date() } }, { upsert: true });
-  await log(slug, "destination_mapped", { channelId });
-  return ctx.reply("Mapped " + slug + " to " + channelId);
-});
-bot!.command("test", async ctx => {
-  if (!isAdmin(ctx)) return ctx.reply("Not authorized.");
-  const slug = ctx.match.trim();
-  if (!slug || /\s/.test(slug)) return ctx.reply("Usage: /test <episode-slug>");
-  await ctx.reply("Checking source, downloading, validating MP4, then uploading to its mapped channel…");
-  try {
-    await uploadEpisode(slug, ctx.from.id);
-    await ctx.reply("Test upload completed successfully.");
-  } catch (error) {
-    await ctx.reply("Test upload failed: " + String(error).slice(0, 700));
+async function uploadEpisode(key: string, requestedBy: number) {
+  const mapping = await mappings.findOne({ slug:key });
+  if (!mapping) throw new Error("No destination mapped. Use /map <provider-key> <channel-id>.");
+  const prior = await jobs.findOne({ slug:key });
+  if (prior?.status === "completed") throw new Error("Already uploaded; duplicate prevented.");
+  if (prior?.status === "processing") throw new Error("This episode is already being processed.");
+  if (prior) {
+    const claim = await jobs.updateOne({ _id:prior._id, status:"failed" }, { $set:{ status:"processing", channelId:mapping.channelId, requestedBy, updatedAt:new Date() } });
+    if (claim.modifiedCount !== 1) throw new Error("This episode is already being processed.");
+  } else {
+    try { await jobs.insertOne({ slug:key, status:"processing", channelId:mapping.channelId, requestedBy, createdAt:new Date(), updatedAt:new Date() }); }
+    catch (e:any) { if (e?.code === 11000) throw new Error("This episode is already being processed."); throw e; }
   }
+  let temp: string | undefined;
+  try {
+    await log(key,"source_lookup_started");
+    const resolved = await retry("source lookup", () => resolveSources(key));
+    let sent = false, last: unknown;
+    for (const source of resolved.sources) {
+      try {
+        const video = await retry("FFmpeg download/convert", () => downloadConvert(source,resolved.referer));
+        temp = video.dir;
+        await log(key,"video_converted_and_verified",{ bytes:video.size, source:source.label });
+        await retry("Telegram sendVideo", async () => {
+          await bot!.api.sendVideo(mapping.channelId,new InputFile(video.file),{ caption:resolved.title.slice(0,900), supports_streaming:true });
+        });
+        await jobs.updateOne({ slug:key },{ $set:{ status:"completed",completedAt:new Date(),sizeBytes:video.size,title:resolved.title,provider:key.split(":")[0] } });
+        await log(key,"telegram_upload_completed",{ channelId:mapping.channelId,bytes:video.size });
+        sent = true; break;
+      } catch (error) { last = error; await log(key,"source_attempt_failed",{ source:source.label,message:String(error) }); }
+      finally { if (temp) { await rm(temp,{recursive:true,force:true}); temp=undefined; } }
+    }
+    if (!sent) throw last || new Error("All provider video sources failed.");
+  } catch (error) {
+    await jobs.updateOne({ slug:key },{ $set:{ status:"failed",lastError:String(error),updatedAt:new Date() } });
+    await log(key,"upload_failed",{ message:String(error) });
+    throw error;
+  }
+}
+bot!.command("start",ctx=>ctx.reply("Uploader ready. Providers: Hanime and HentaiHaven. HentaiOcean removed. Commands: /map, /test, /status."));
+bot!.command("map",async ctx=>{
+  if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
+  const parts=ctx.match.trim().split(/\s+/);
+  if(parts.length!==2) return ctx.reply("Usage: /map <hanime:slug OR hh:base64-episode-id> <channel-id>");
+  const [slug,channelId]=parts;
+  if(!slug.startsWith("hanime:")&&!slug.startsWith("hh:")) return ctx.reply("HentaiOcean is removed. Use hanime:<slug> or hh:<base64-episode-id>.");
+  await mappings.updateOne({slug},{ $set:{slug,channelId,updatedAt:new Date()} },{upsert:true});
+  await log(slug,"destination_mapped",{channelId});
+  return ctx.reply("Mapped "+slug+" to "+channelId);
 });
-bot!.command("status", async ctx => {
-  if (!isAdmin(ctx)) return ctx.reply("Not authorized.");
-  const recent = await jobs.find({}).sort({ updatedAt: -1 }).limit(10).toArray();
-  return ctx.reply(recent.length ? recent.map(x => String(x.slug) + " — " + String(x.status)).join("\n") : "No upload jobs recorded.");
+bot!.command("test",async ctx=>{
+  if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
+  const key=ctx.match.trim();
+  if(!key||/\s/.test(key)) return ctx.reply("Usage: /test <hanime:slug OR hh:base64-episode-id>");
+  await ctx.reply("Resolving provider source, downloading with FFmpeg, converting/remuxing to MP4, validating, then uploading…");
+  try { await uploadEpisode(key,ctx.from.id); await ctx.reply("Upload completed successfully."); }
+  catch(error) { await ctx.reply("Upload failed: "+String(error).slice(0,700)); }
 });
-
-async function main() {
+bot!.command("status",async ctx=>{
+  if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
+  const recent=await jobs.find({}).sort({updatedAt:-1}).limit(10).toArray();
+  return ctx.reply(recent.length?recent.map(x=>String(x.slug)+" — "+String(x.status)).join("\n"):"No upload jobs recorded.");
+});
+async function main(){
   await client.connect();
-  await mappings.createIndex({ slug: 1 }, { unique: true });
-  await jobs.createIndex({ slug: 1 }, { unique: true });
-  await logs.createIndex({ slug: 1, at: -1 });
-  console.log("Telegram uploader starting; automatic uploads are intentionally disabled until a manual test passes.");
+  await mappings.createIndex({slug:1},{unique:true});
+  await jobs.createIndex({slug:1},{unique:true});
+  await logs.createIndex({slug:1,at:-1});
+  console.log("Telegram worker started. Automatic uploads remain disabled until manual provider tests pass.");
   await bot!.start();
 }
-main().catch(error => { console.error("Telegram worker stopped:", error); process.exit(1); });
+main().catch(error=>{console.error("Telegram worker stopped:",error);process.exit(1);});

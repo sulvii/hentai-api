@@ -18,6 +18,27 @@ A versatile API that scrapes data from multiple providers, offering a wide range
     - [ ] NHentai (planned)
     - [ ] HentaiFox (planned)
 
+
+## RSS feed discovery
+
+The API can aggregate up to 10 operator-configured public RSS/Atom feeds. RSS is treated as a **discovery/metadata source**: an item link is not assumed to be a downloadable video URL, and RSS results do not trigger Telegram uploads automatically.
+
+Set the Heroku Config Var `RSS_FEED_URLS` to a JSON array or comma-separated list of public HTTPS feed URLs, for example:
+
+```json
+["https://example.org/feed.xml","https://example.net/episodes.atom"]
+```
+
+Endpoints:
+- `GET /api/rss/feeds` — lists configured feeds.
+- `GET /api/rss/latest?limit=30` — returns normalized, newest-first feed items (maximum 100), with item title, source feed, link, publication date, and summary.
+
+Feed failures are isolated: if one feed is down, valid items from the remaining feeds are still returned. The endpoint reports an error only when every configured feed fails. No Redis service is required.
+
+### Hentai-daily RSS source
+
+The upstream `bgzolab/hentai-daily` project documents RSS routes in the form `/feeds/{tag-name-with-lowercase-hyphens}` and JSON archive routes at `/archives/{year}/{month}/{day}.json`. It is a multi-source daily publication/archive feed, not a guaranteed direct video-stream API. Choose an actual feed route from its published feed list and add that URL to `RSS_FEED_URLS`; do not map its article links as video streams without separately resolving and validating them.
+
 ## Installation
 
 Ready to get started? Follow these simple steps to install and run the API on your machine:

@@ -148,6 +148,43 @@ export default class Hanime {
       headers: { "User-Agent": "Mozilla/5.0 (compatible; HAnimeAPI/1.0)" },
       signal: AbortSignal.timeout(15000),
     });
+    if (response.status === 403) {
+      // HAnime may deny its HTML page to hosted API servers. Preserve useful
+      // public search metadata rather than failing the entire info endpoint.
+      const hit = (await this.fetchSearchHits()).find((item) => item.slug === slug);
+      if (hit) {
+        const mapped = mapToSearchResult(hit);
+        const rawTags = Array.isArray(hit.tags) ? hit.tags : [];
+        return {
+          title: mapped.name,
+          slug: mapped.slug,
+          id: mapped.id,
+          description: mapped.description,
+          views: mapped.views,
+          interests: mapped.interests,
+          posterUrl: mapped.bannerImage,
+          coverUrl: mapped.coverImage,
+          brand: mapped.brand,
+          durationMs: mapped.durationMs,
+          isCensored: mapped.isCensored,
+          likes: mapped.likes,
+          rating: mapped.rating,
+          dislikes: mapped.dislikes,
+          downloads: mapped.downloads,
+          rankMonthly: mapped.rankMonthly,
+          tags: rawTags.map((tag, index) => ({
+            id: index + 1,
+            text: typeof tag === "string" ? tag : asString(tag?.text),
+          })).filter((tag) => tag.text.length > 0),
+          createdAt: String(hit.created_at ?? hit.created_at_unix ?? ""),
+          releasedAt: String(hit.released_at ?? hit.released_at_unix ?? ""),
+          episodes: { next: null, all: [], random: null },
+          metadataOnly: true,
+          availability: "video_page_blocked",
+        };
+      }
+      throw new Error("HAnime video page returned HTTP 403 and no matching public search metadata was available.");
+    }
     if (!response.ok) throw new Error(`HAnime video page returned HTTP ${response.status}`);
     const html = await response.text();
     const $ = load(html);

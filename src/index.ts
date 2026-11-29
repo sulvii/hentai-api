@@ -128,11 +128,15 @@ const handleRequest = async <T>(c: Context, provider: any, method: string, schem
       return schema.parse(result);
     });
   } catch (error) {
-    console.error("Error handling request:", error);
+    const message = error instanceof Error ? error.message : String(error ?? "Unknown error");
+    console.error(`Request failed for ${provider?.name ?? "provider"}.${method}:`, message);
     if (error instanceof z.ZodError) {
-      return c.json({ error: error.issues }, 422);
+      return c.json({ error: "Provider returned data in an unexpected format", details: error.issues }, 502);
     }
-    return c.json({ error: "Internal server error" }, 500);
+    if (/getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|fetch failed|temporarily unavailable/i.test(message)) {
+      return c.json({ error: "HAnime search provider is temporarily unreachable. Please retry shortly.", code: "UPSTREAM_UNAVAILABLE" }, 503);
+    }
+    return c.json({ error: "Provider request failed", details: message.slice(0, 300) }, 502);
   }
 };
 

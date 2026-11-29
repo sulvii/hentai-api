@@ -14,19 +14,20 @@ import { SearchResultSchema, VideoSchema } from "./schema/hanime";
 import { InfoSchema, SearchAutocompleteSchema } from "./schema/r34";
 import { HentaiInfoSchema, HentaiSearchResultSchema, HentaiSourceSchema } from "./schema/hentai-haven";
 
-const missingEnvVars = [];
-if(!process.env.REDIS_HOST) missingEnvVars.push("REDIS_HOST");
-if(!process.env.REDIS_PASSWORD) missingEnvVars.push("REDIS_PASSWORD");
-
-if(missingEnvVars.length > 0) {
-  console.error(`Missing environment variables: ${missingEnvVars.join(', ')}`);
+const redisUrl = process.env.REDIS_URL;
+if (!redisUrl && (!process.env.REDIS_HOST || !process.env.REDIS_PASSWORD)) {
+  console.error("Configure REDIS_URL or both REDIS_HOST and REDIS_PASSWORD.");
   process.exit(1);
 }
 
-const redis = new Redis({
-    host: process.env.REDIS_HOST,
-    password: process.env.REDIS_PASSWORD
-});
+const redis = redisUrl
+  ? new Redis(redisUrl, { maxRetriesPerRequest: 2 })
+  : new Redis({
+      host: process.env.REDIS_HOST,
+      password: process.env.REDIS_PASSWORD,
+      port: Number(process.env.REDIS_PORT || 6379),
+      maxRetriesPerRequest: 2,
+    });
 const mongoClient = process.env.MONGODB_URL ? new MongoClient(process.env.MONGODB_URL) : undefined;
 let db: Db | undefined;
 let apiKeyCollection: Collection | undefined;

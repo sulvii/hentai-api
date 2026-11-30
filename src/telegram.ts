@@ -56,6 +56,11 @@ async function retry<T>(label: string, task: () => Promise<T>): Promise<T> {
       if (Number(detail?.error_code || detail?.errorCode) === 413 || /413|Request Entity Too Large/i.test(message)) {
         throw new Error("Telegram rejected this video with HTTP 413. The standard cloud Bot API upload limit was exceeded. Use a self-hosted Telegram Bot API server and set TELEGRAM_API_ROOT to its URL for large uploads. This permanent size error is not retried.");
       }
+      const detail = error as any;
+      const message = error instanceof Error ? error.message : String(error);
+      if (Number(detail?.error_code || detail?.errorCode) === 413 || /413|Request Entity Too Large/i.test(message)) {
+        throw new Error("Telegram Bot API rejected the video with HTTP 413 (file too large). This is a permanent size rejection, so the bot stopped retrying. Use a self-hosted Telegram Bot API server for large files or encode the video below Telegram's upload limit.");
+      }
       last = error; console.error(label + " attempt " + attempt + " failed:", error); if (attempt < 3) await sleep(attempt * 2000);
     }
   }

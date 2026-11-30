@@ -23,6 +23,8 @@ const telegramApiRoot = (process.env.TELEGRAM_API_ROOT || "https://api.telegram.
 const usesLocalBotApi = !telegramApiRoot.includes("api.telegram.org");
 const maxBytes = Number(process.env.TELEGRAM_MAX_VIDEO_BYTES || 1900 * 1024 * 1024);
 const cloudBotApiLimitBytes = Number(process.env.TELEGRAM_CLOUD_UPLOAD_LIMIT_BYTES || 48 * 1024 * 1024);
+const largeEpisodeThresholdBytes = 500 * 1024 * 1024;
+const largeEpisodeTargetBytes = 425 * 1024 * 1024;
 const bot = token ? new Bot(token, { client: { apiRoot: telegramApiRoot } }) : undefined;
 console.log("[worker] Telegram Bot API endpoint", { apiRoot: telegramApiRoot, localBotApi: usesLocalBotApi, maxUploadBytes: maxBytes });
 if (!token) { console.error("[worker] startup blocked: missing TELEGRAM_BOT_TOKEN"); process.exit(1); }
@@ -169,8 +171,8 @@ async function compressForTelegram(input: string, targetBytes = cloudBotApiLimit
   if (!Number.isFinite(duration) || duration <= 0) throw new Error("Invalid video duration; cannot safely size compression.");
   const dir = await mkdtemp(join(tmpdir(), "hanimenew-compressed-"));
   const output = join(dir, "episode-compressed.mp4");
-  const totalBitrate = Math.floor((targetBytes * 8 / duration) * 0.82);
-  const audioBitrate = Math.min(96000, Math.max(48000, Math.floor(totalBitrate * 0.16)));
+  const totalBitrate = Math.floor((targetBytes * 8 / duration) * 0.94);
+  const audioBitrate = Math.min(128000, Math.max(96000, Math.floor(totalBitrate * 0.10)));
   const videoBitrate = totalBitrate - audioBitrate;
   if (videoBitrate < 100000) throw new Error("Episode is too long to fit Telegram's configured upload limit at an acceptable minimum bitrate.");
   await log("compression", "telegram_size_limit_compression_started", { targetBytes, durationSeconds: Math.round(duration), videoBitrate, audioBitrate });
@@ -178,7 +180,7 @@ async function compressForTelegram(input: string, targetBytes = cloudBotApiLimit
     await runFfmpeg([
       "-hide_banner","-nostdin","-y","-loglevel","warning","-i",input,
       "-map","0:v:0","-map","0:a:0?",
-      "-vf","scale='min(854,iw)':-2",
+      "-vf","scale='min(1280,iw)':-2",
       "-c:v","libx264","-preset","veryfast","-b:v",String(videoBitrate),
       "-maxrate",String(videoBitrate),"-bufsize",String(videoBitrate * 2),
       "-c:a","aac","-b:a",String(audioBitrate),
@@ -352,6 +354,15 @@ async function uploadEpisode(key: string, requestedBy: number) {
         const sendVideoTo = async (chatId: string, file: string) => retry("Telegram sendVideo", async () => {
           await bot!.api.sendVideo(chatId,new InputFile(file),{ caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n"), parse_mode:"HTML", supports_streaming:true });
         });
+        // Self-hosted Bot API: keep 200–500 MiB episodes untouched; shrink only >500 MiB to ~425 MiB.
+        if (usesLocalBotApi && uploadBytes > largeEpisodeThresholdBytes) {
+          await log(key,"large_episode_compression_started",{ originalBytes:uploadBytes,targetBytes:largeEpisodeTargetBytes });
+          const compressed = await compressForTelegram(video.file,largeEpisodeTargetBytes);
+          uploadFile = compressed.file;
+          uploadBytes = compressed.size;
+          compressedDir = compressed.dir;
+          await log(key,"large_episode_compression_completed",{ bytes:uploadBytes,targetBytes:largeEpisodeTargetBytes });
+        }
         const sendWithCompressionFallback = async (chatId: string) => {
           try { await sendVideoTo(chatId, uploadFile); }
           catch (error) {

@@ -161,16 +161,15 @@ async function downloadConvert(source: MediaSource, referer: string) {
   };
   try {
     await log(source.label, "video_download_started", { source: new URL(source.url).hostname });
-    // Download ordinary files with Node's Web-Stream bridge. Avoid manually
-    // mixing a locked Fetch reader with Readable.from(), which can produce
-    // stream-state errors on Node 22 under long-running Heroku workers.
+    // Use Node's supported Web-Stream bridge for downloads. Do not manually
+    // read from a locked Fetch reader and then wrap that reader in another stream.
     const headerText = Object.entries(headers).map(([k,v]) => k + ": " + v + "\r\n").join("");
     const isHls = /\.m3u8(?:$|[?#])/i.test(source.url);
     let downloadedMp4 = false;
     if (!isHls) {
       const response = await fetch(source.url, {
         headers,
-        signal: AbortSignal.timeout(15 * 60 * 1000),
+        signal: AbortSignal.timeout(15 *  60 * 1000),
         redirect: "follow",
       });
       if (!response.ok || !response.body) {
@@ -187,10 +186,7 @@ async function downloadConvert(source: MediaSource, referer: string) {
         throw new Error("Source exceeds TELEGRAM_MAX_VIDEO_BYTES: " + contentLength);
       }
       try {
-        await pipeline(
-          Readable.fromWeb(response.body as any),
-          createWriteStream(output, { flags: "wx" }),
-        );
+        await pipeline(Readable.fromWeb(response.body as any), createWriteStream(output, { flags: "wx" }));
       } catch (error) {
         await rm(output, { force: true });
         throw new Error("Video download stream failed: " + (error instanceof Error ? error.message : String(error)));
@@ -214,22 +210,9 @@ async function downloadConvert(source: MediaSource, referer: string) {
     }
     if (downloadedMp4) return await verifyMp4();
 
-    // HLS and non-MP4 streams are handled by FFmpeg from the original URL.
+    // Only HLS/non-MP4 media reaches FFmpeg; MP4 downloads bypass it entirely.
     await log(source.label, "ffmpeg_conversion_started", { hls: isHls });
     const baseArgs = ["-hide_banner","-nostdin","-y","-loglevel","warning","-rw_timeout","30000000","-headers",headerText,"-i",source.url];
-    try {
-      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c","copy","-movflags","+faststart","-bsf:a","aac_adtstoasc",output]);
-    } catch (copyError) {
-      await rm(output, { force: true });
-      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","ultrafast","-threads","2","-crf","25","-c:a","aac","-b:a","96k","-threads","2","-movflags","+faststart","-max_muxing_queue_size","1024",output]);
-    }
-    return await verifyMp4();
-    }
-    await firstReader.cancel().catch(() => undefined);
-    // Non-MP4 streams still require FFmpeg. Keep this path for HLS/other formats.
-    const headerText = Object.entries(headers).map(([k,v]) => k + ": " + v + "\r\n").join("");
-    const baseArgs = ["-hide_banner","-nostdin","-y","-loglevel","warning","-rw_timeout","30000000","-headers",headerText,"-i",source.url];
-    await log(source.label, "ffmpeg_conversion_started", { contentType });
     try {
       await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c","copy","-movflags","+faststart","-bsf:a","aac_adtstoasc",output]);
     } catch (copyError) {

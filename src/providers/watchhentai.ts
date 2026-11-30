@@ -15,10 +15,38 @@ export class WatchHentai {
     return record(body);
   }
   public qualityScore(label: string): number { return Number(label.match(/(\d{3,4})p/i)?.[1] || 0); }
-  public async search(query: string): Promise<WatchHentaiSearchItem[]> {
-    const data = await this.get("/search?q=" + encodeURIComponent(query));
+  private normalizeSeriesRows(data: any): WatchHentaiSearchItem[] {
     const rows = Array.isArray(data) ? data : data.results || data.items || data.series || [];
-    return rows.map((x:any)=>({ title:String(x.title || x.name || ""), slug:String(x.slug || x.url || "").split("/").filter(Boolean).pop() || "", poster:String(x.poster || x.cover || ""), episodeCount:String(x.episodeCount || x.episodes?.length || "") })).filter((x:WatchHentaiSearchItem)=>x.title && x.slug && /^[a-zA-Z0-9-]+$/.test(x.slug));
+    return rows.map((x:any)=>({
+      title:String(x.title || x.name || ""),
+      slug:String(x.slug || x.url || "").split("/").filter(Boolean).pop() || "",
+      poster:String(x.poster || x.cover || ""),
+      episodeCount:String(x.episodeCount || x.episodes?.length || "")
+    })).filter((x:WatchHentaiSearchItem)=>x.title && x.slug && /^[a-zA-Z0-9-]+$/.test(x.slug));
+  }
+  public async search(query: string): Promise<WatchHentaiSearchItem[]> {
+    const normalized = query.trim().toLowerCase();
+    if (!normalized) return [];
+    let searchError: unknown;
+    try {
+      const data = await this.get("/search?q=" + encodeURIComponent(query));
+      const result = this.normalizeSeriesRows(data);
+      if (result.length) return result;
+    } catch (error) { searchError = error; }
+    // The upstream site's search HTML parser can return an empty list even when
+    // the title exists. Fall back to its indexed series listing and match locally.
+    try {
+      const data = await this.get("/series");
+      const rows = this.normalizeSeriesRows(data);
+      const matched = rows.filter(x => x.title.toLowerCase().includes(normalized) || normalized.includes(x.title.toLowerCase()));
+      if (matched.length) return matched.slice(0, 10);
+      if (!searchError && rows.length) return rows.slice(0, 10);
+    } catch (error) {
+      if (searchError) throw new Error("WatchHentai search endpoint failed: " + String(searchError) + "; series fallback failed: " + String(error));
+      throw error;
+    }
+    if (searchError) throw searchError;
+    return [];
   }
   public async series(slug: string): Promise<WatchHentaiSeries> {
     const data = await this.get("/series/" + encodeURIComponent(safeSlug(slug)));

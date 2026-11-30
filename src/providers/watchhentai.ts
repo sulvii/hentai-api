@@ -269,7 +269,12 @@ export class WatchHentai {
     }
     const download = payload?.download || payload?.data?.download;
     for (const source of Array.isArray(download?.sources) ? download.sources : []) {
-      add(source?.url || source?.src, String(source?.label || source?.host || "Download source"), String(source?.type || "video/mp4"));
+      // /api/download can return a host's landing/download page (for example,
+      // an XUpload page), not the media file. Do not label it video/mp4 unless
+      // the API explicitly supplies a video MIME/type; extension-based URLs
+      // are still accepted by add().
+      const explicitType = String(source?.type || source?.mimeType || "");
+      add(source?.url || source?.src, String(source?.label || source?.host || "Download source"), explicitType);
     }
     return found;
   }

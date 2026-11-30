@@ -320,6 +320,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
     catch (e:any) { if (e?.code === 11000) throw new Error("This episode is already being processed."); throw e; }
   }
   let temp: string | undefined;
+  let compressedDir: string | undefined;
   try {
     await log(key,"source_lookup_started");
     const resolved = await retry("source lookup", () => resolveSources(key));
@@ -348,7 +349,6 @@ async function uploadEpisode(key: string, requestedBy: number) {
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional priority sticker failed:", String(e)); } }
         let uploadFile = video.file;
         let uploadBytes = video.size;
-        let compressedDir: string | undefined;
         const sendVideoTo = async (chatId: string, file: string) => retry("Telegram sendVideo", async () => {
           await bot!.api.sendVideo(chatId,new InputFile(file),{ caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n"), parse_mode:"HTML", supports_streaming:true });
         });
@@ -439,7 +439,7 @@ bot!.command("test",async ctx=>{
 });
 bot!.command("setlogchannel",async ctx=>{
   if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
-  const channelId=ctx.match.trim();
+  const channelId=String(ctx.match || "").trim().replace(/^<|>$/g,"");
   if(!channelId) {
     const current=await settings.findOne({key:"log_channel"});
     return ctx.reply("Usage: /setlogchannel <@channelusername or -100...>\\nCurrent log channel: "+String(current?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || "not set"));

@@ -433,7 +433,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional priority sticker failed:", String(e)); } }
         let uploadFile = video.file;
         let uploadBytes = video.size;
-        const sendVideoTo = async (chatId: string, file: string) => retry("Telegram sendVideo", async () => {
+        const sendVideoTo = async (chatId: string, file: string) => {
           const fileInfo = await stat(file);
           const configuredLog = await settings.findOne({ key: "log_channel" }).catch(() => null);
           const progressChat = String(configuredLog?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || requestedBy);
@@ -488,7 +488,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
             await editChain;
             throw uploadError;
           }
-        });
+        };
         // Self-hosted Bot API: keep 200–500 MiB episodes untouched; shrink only >500 MiB to ~425 MiB.
         if (usesLocalBotApi && uploadBytes > largeEpisodeThresholdBytes) {
           await log(key,"large_episode_compression_started",{ originalBytes:uploadBytes,targetBytes:largeEpisodeTargetBytes });

@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { rename } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import ffmpegPath from "ffmpeg-static";
 import Hanime from "./providers/hanime";
@@ -174,14 +175,17 @@ async function compressForTelegram(input: string, targetBytes = cloudBotApiLimit
   const totalBitrate = Math.floor((targetBytes * 8 / duration) * 0.94);
   const audioBitrate = Math.min(128000, Math.max(96000, Math.floor(totalBitrate * 0.10)));
   const videoBitrate = totalBitrate - audioBitrate;
+  if (!usesLocalBotApi && videoBitrate < 1500000) {
+    throw new Error("Telegram cloud Bot API's ~50 MB limit would force this episode below HD quality. Configure a self-hosted Telegram Bot API with TELEGRAM_API_ROOT to upload 200–450 MB HD episodes without destructive compression.");
+  }
   if (videoBitrate < 100000) throw new Error("Episode is too long to fit Telegram's configured upload limit at an acceptable minimum bitrate.");
   await log("compression", "telegram_size_limit_compression_started", { targetBytes, durationSeconds: Math.round(duration), videoBitrate, audioBitrate });
   try {
     await runFfmpeg([
       "-hide_banner","-nostdin","-y","-loglevel","warning","-i",input,
       "-map","0:v:0","-map","0:a:0?",
-      "-vf","scale='min(1280,iw)':-2",
-      "-c:v","libx264","-preset","veryfast","-b:v",String(videoBitrate),
+      "-vf","scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1",
+      "-c:v","libx264","-preset","medium","-b:v",String(videoBitrate),
       "-maxrate",String(videoBitrate),"-bufsize",String(videoBitrate * 2),
       "-c:a","aac","-b:a",String(audioBitrate),
       "-movflags","+faststart",output
@@ -292,9 +296,29 @@ async function downloadConvert(source: MediaSource, referer: string) {
       if (!downloadedMp4) await rm(output, { force: true });
       else await log(source.label, "direct_mp4_download_completed", { contentType, contentLength, bytes: downloaded.size });
     }
-    if (downloadedMp4) return await verifyMp4();
+    if (downloadedMp4) {
+      // Normalize every episode to a true 16:9 landscape frame while preserving
+      // aspect ratio (letterbox/pillarbox instead of stretching or cropping).
+      // CRF 20 keeps the master encode visually clean; only >500 MiB is later
+      // size-targeted on a self-hosted Bot API.
+      if (!ffmpegPath) return await verifyMp4();
+      const normalized = join(dir, "episode-16x9.mp4");
+      await log(source.label, "landscape_hd_normalization_started", { width:1280, height:720, mode:"fit-and-pad", crf:20 });
+      await runFfmpeg([
+        "-hide_banner","-nostdin","-y","-loglevel","warning","-i",output,
+        "-map","0:v:0","-map","0:a:0?",
+        "-vf","scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1",
+        "-c:v","libx264","-preset","medium","-crf","20",
+        "-c:a","aac","-b:a","160k",
+        "-movflags","+faststart",normalized
+      ]);
+      await rename(normalized, output);
+      const normalizedInfo = await verifyMp4();
+      await log(source.label, "landscape_hd_normalization_completed", { bytes:normalizedInfo.size, width:1280, height:720, aspectRatio:"16:9" });
+      return normalizedInfo;
+    }
 
-    // Only HLS/non-MP4 media reaches FFmpeg; MP4 downloads bypass it entirely.
+    // HLS/non-MP4 media is converted to a landscape 16:9 MP4.
     await log(source.label, "ffmpeg_conversion_started", { hls: isHls });
     const baseArgs = ["-hide_banner","-nostdin","-y","-loglevel","warning","-rw_timeout","30000000","-headers",headerText,"-i",source.url];
     try {

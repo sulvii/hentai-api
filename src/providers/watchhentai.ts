@@ -68,22 +68,30 @@ export class WatchHentai {
   private collectVideoSources(payload: any): Array<{src:string;type?:string;label:string}> {
     const found: Array<{src:string;type?:string;label:string}> = [];
     const add = (entry:any, fallbackLabel="Download") => {
-      if (typeof entry === "string") {
-        const src = this.normalizeVideoUrl(entry);
-        if (src) found.push({src,type:"video/mp4",label:fallbackLabel});
-        return;
-      }
-      if (!entry || typeof entry !== "object") return;
-      const raw = entry.src || entry.url || entry.file || entry.href || entry.link;
+      const raw = typeof entry === "string" ? entry : entry?.src || entry?.url || entry?.file || entry?.href || entry?.link;
       const src = this.normalizeVideoUrl(raw);
-      if (src) found.push({src,type:String(entry.type || "video/mp4"),label:String(entry.label || entry.quality || entry.resolution || entry.host || fallbackLabel)});
+      if (!src) return;
+      const url = new URL(src);
+      const type = String(typeof entry === "object" ? entry.type || entry.mimeType || "" : "").toLowerCase();
+      const path = url.pathname.toLowerCase();
+      // Never mistake an embedded player/web page for a downloadable video.
+      // Accept only explicit video MIME types or recognizable media-file paths.
+      const mediaPath = /\\.(mp4|m3u8|mpd|webm|mkv|mov|ts)$/.test(path);
+      const videoMime = type.startsWith("video/") || type.includes("mpegurl") || type.includes("dash+xml");
+      if (!mediaPath && !videoMime) return;
+      found.push({
+        src,
+        type: type || (path.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp4"),
+        label: String(typeof entry === "object" ? entry.label || entry.quality || entry.resolution || entry.host || fallbackLabel : fallbackLabel)
+      });
     };
     const containers = [
       payload?.player?.sources, payload?.sources, payload?.downloads,
       payload?.download?.sources, payload?.player?.files, payload?.files
     ];
     for (const list of containers) if (Array.isArray(list)) for (const entry of list) add(entry);
-    add(payload?.player?.src, "Player");
+    // player.src is frequently an iframe/player HTML page, not a media stream.
+    // It is deliberately excluded unless the API exposes it in a typed source list.
     add(payload?.player?.file, "Player file");
     add(payload?.src, "Direct source");
     add(payload?.file, "Direct file");

@@ -122,10 +122,24 @@ function runFfmpeg(args: string[], timeoutMs = 45 * 60 * 1000): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath!, args, { stdio: ["ignore","ignore","pipe"] });
     let stderr = "";
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error); else resolve();
+    };
     child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-12000); });
-    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("FFmpeg conversion timed out")); }, timeoutMs);
-    child.on("error", error => { clearTimeout(timer); reject(error); });
-    child.on("close", code => { clearTimeout(timer); if (code === 0) resolve(); else reject(new Error("FFmpeg failed (" + code + "): " + stderr.slice(-1800))); });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(new Error("FFmpeg timed out after " + Math.round(timeoutMs/1000) + "s; stderr: " + (stderr.slice(-1800) || "no stderr captured")));
+    }, timeoutMs);
+    child.on("error", error => finish(new Error("FFmpeg could not start: " + error.message)));
+    child.on("close", (code, signal) => {
+      if (code === 0) return finish();
+      const reason = signal ? "terminated by signal " + signal : "exit code " + String(code);
+      finish(new Error("FFmpeg " + reason + "; stderr: " + (stderr.slice(-2400) || "no stderr captured")));
+    });
   });
 }
 async function downloadConvert(source: MediaSource, referer: string) {
@@ -133,7 +147,7 @@ async function downloadConvert(source: MediaSource, referer: string) {
   const output = join(dir, "episode.mp4");
   const headers = { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125 Safari/537.36", "Referer": referer, ...(source.headers || {}) };
   const headerText = Object.entries(headers).map(([k,v]) => k + ": " + v + "\r\n").join("");
-  const baseArgs = ["-hide_banner","-nostdin","-y","-loglevel","warning","-headers",headerText,"-i",source.url];
+  const baseArgs = ["-hide_banner","-nostdin","-y","-loglevel","warning","-rw_timeout","30000000","-headers",headerText,"-i",source.url];
   try {
     await log(source.label, "ffmpeg_conversion_started", { source: new URL(source.url).hostname });
     // First try a fast stream-copy/remux; only transcode when the source codecs/container require it.
@@ -141,7 +155,7 @@ async function downloadConvert(source: MediaSource, referer: string) {
       await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c","copy","-movflags","+faststart","-bsf:a","aac_adtstoasc",output]);
     } catch (copyError) {
       await rm(output, { force: true });
-      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-b:a","128k","-movflags","+faststart","-max_muxing_queue_size","2048",output]);
+      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","ultrafast","-threads","2","-crf","25","-c:a","aac","-b:a","96k","-threads","2","-movflags","+faststart","-max_muxing_queue_size","1024",output]);
     }
     const info = await stat(output);
     if (info.size < 1024 * 1024 || info.size > maxBytes) throw new Error("Converted video size is invalid or exceeds TELEGRAM_MAX_VIDEO_BYTES: " + info.size);
@@ -179,7 +193,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
     let sent = false, last: unknown;
     for (const source of resolved.sources) {
       try {
-        const video = await retry("FFmpeg download/convert", () => downloadConvert(source,resolved.referer));
+        const video = await downloadConvert(source,resolved.referer);
         temp = video.dir;
         await log(key,"video_converted_and_verified",{ bytes:video.size, source:source.label });
         let destination = requestedDestination;

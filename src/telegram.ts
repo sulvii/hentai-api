@@ -21,7 +21,7 @@ const mongoUrl = process.env.MONGODB_URL;
 const admins = new Set((process.env.TELEGRAM_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean));
 const telegramApiRoot = (process.env.TELEGRAM_API_ROOT || "https://api.telegram.org").replace(/\/+$/, "");
 const usesLocalBotApi = !telegramApiRoot.includes("api.telegram.org");
-const maxBytes = Number(process.env.TELEGRAM_MAX_VIDEO_BYTES || (usesLocalBotApi ? 1900 * 1024 * 1024 : 48 * 1024 * 1024));
+const maxBytes = Number(process.env.TELEGRAM_MAX_VIDEO_BYTES || 1900 * 1024 * 1024);
 const bot = token ? new Bot(token, { client: { apiRoot: telegramApiRoot } }) : undefined;
 console.log("[worker] Telegram Bot API endpoint", { apiRoot: telegramApiRoot, localBotApi: usesLocalBotApi, maxUploadBytes: maxBytes });
 if (!token) { console.error("[worker] startup blocked: missing TELEGRAM_BOT_TOKEN"); process.exit(1); }

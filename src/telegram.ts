@@ -444,7 +444,7 @@ bot!.command("setlogchannel",async ctx=>{
     const current=await settings.findOne({key:"log_channel"});
     return ctx.reply("Usage: /setlogchannel <@channelusername or -100...>\\nCurrent log channel: "+String(current?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || "not set"));
   }
-  if(!/^@?[A-Za-z0-9_]{5,}|^-100\\d+$/.test(channelId)) return ctx.reply("Use a public channel @username or numeric -100... channel ID.");
+  if(!/^(?:@?[A-Za-z0-9_]{5,}|-100\d+)$/.test(channelId)) return ctx.reply("Use a public channel @username or numeric -100... channel ID.");
   await settings.updateOne({key:"log_channel"},{$set:{key:"log_channel",value:channelId,updatedAt:new Date()}},{upsert:true});
   try {
     await bot!.api.sendMessage(channelId,"<b>Uploader log channel connected.</b> Episode status updates will appear here.",{parse_mode:"HTML"});

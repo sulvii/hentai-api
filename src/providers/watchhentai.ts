@@ -60,8 +60,8 @@ export class WatchHentai {
       if (url.protocol !== "https:" && url.protocol !== "http:") return "";
       const host = url.hostname.toLowerCase();
       if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
-          /^(127\\.|10\\.|192\\.168\\.|169\\.254\\.|0\\.)/.test(host) ||
-          /^172\\.(1[6-9]|2[0-9]|3[01])\\./.test(host) || host === "::1") return "";
+          /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) ||
+          /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) || host === "::1") return "";
       return url.toString();
     } catch { return ""; }
   }
@@ -146,12 +146,12 @@ export class WatchHentai {
       }
 
       // Some themes store JWPlayer sources directly in inline scripts or JSON-LD.
-      const sourceParam = /[?&]source=([^"'<>\\s]+)/gi;
+      const sourceParam = /[?&]source=([^"'<>\s]+)/gi;
       let match: RegExpExecArray | null;
       while ((match=sourceParam.exec(html))!==null) addMedia(match[1],"Page embedded source","video/mp4");
       const filePatterns = [
-        /["'](?:file|contentUrl|src)["']\\s*:\\s*["']([^"']+)["']/gi,
-        /\\b(?:file|contentUrl)\\s*:\\s*["']([^"']+)["']/gi
+        /["'](?:file|contentUrl|src)["']\s*:\s*["']([^"']+)["']/gi,
+        /\b(?:file|contentUrl)\s*:\s*["']([^"']+)["']/gi
       ];
       for (const pattern of filePatterns) {
         while ((match=pattern.exec(html))!==null) addMedia(match[1],"Inline player source","video/mp4");
@@ -160,7 +160,7 @@ export class WatchHentai {
       // Download buttons often use onclick instead of href. Extract only real media URLs.
       const buttons = html.match(/<(?:button|a)\b[^>]*(?:onclick|href|data-url|data-download)[^>]*>/gi) || [];
       for (const tag of buttons) {
-        const urls = tag.match(/https?:[^"'\\s<>]+/gi) || [];
+        const urls = tag.match(/https?:[^"'\s<>]+/gi) || [];
         for (const raw of urls) {
           const cleaned = this.decodeHtml(raw).replace(/[),;]+$/,"");
           addMedia(cleaned,"Download button source");
@@ -173,11 +173,11 @@ export class WatchHentai {
           const response = await fetch(playerUrl,{headers:{...headers,referer:pageUrl},signal:AbortSignal.timeout(15000),redirect:"follow"});
           if (!response.ok) { pageErrors.push("player HTTP "+response.status); continue; }
           const playerHtml = await response.text();
-          const embeddedPattern = /[?&]source=([^"'<>\\s]+)/gi;
+          const embeddedPattern = /[?&]source=([^"'<>\s]+)/gi;
           while ((match=embeddedPattern.exec(playerUrl+" "+playerHtml))!==null) addMedia(match[1],"JWPlayer CDN source","video/mp4");
           const playerFiles = [
-            /["'](?:file|src|contentUrl)["']\\s*:\\s*["']([^"']+)["']/gi,
-            /\\b(?:file|contentUrl)\\s*:\\s*["']([^"']+)["']/gi
+            /["'](?:file|src|contentUrl)["']\s*:\s*["']([^"']+)["']/gi,
+            /\b(?:file|contentUrl)\s*:\s*["']([^"']+)["']/gi
           ];
           for (const pattern of playerFiles) {
             while ((match=pattern.exec(playerHtml))!==null) addMedia(match[1],"JWPlayer file source","video/mp4");

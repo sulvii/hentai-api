@@ -163,7 +163,7 @@ async function probeDurationSeconds(file: string): Promise<number> {
     });
   });
 }
-async function compressForTelegram(input: string, targetBytes = cloudBotApiLimitBytes): Promise<{file:string;size:number}> {
+async function compressForTelegram(input: string, targetBytes = cloudBotApiLimitBytes): Promise<{file:string;size:number;dir:string}> {
   if (!ffmpegPath) throw new Error("FFmpeg is required to compress this file below Telegram's upload limit.");
   const duration = await probeDurationSeconds(input);
   if (!Number.isFinite(duration) || duration <= 0) throw new Error("Invalid video duration; cannot safely size compression.");

@@ -19,8 +19,11 @@ process.on("unhandledRejection", reason => { console.error("[worker] unhandled r
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const mongoUrl = process.env.MONGODB_URL;
 const admins = new Set((process.env.TELEGRAM_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean));
-const maxBytes = Number(process.env.TELEGRAM_MAX_VIDEO_BYTES || 1900 * 1024 * 1024);
-const bot = token ? new Bot(token) : undefined;
+const telegramApiRoot = (process.env.TELEGRAM_API_ROOT || "https://api.telegram.org").replace(/\/+$/, "");
+const usesLocalBotApi = !telegramApiRoot.includes("api.telegram.org");
+const maxBytes = Number(process.env.TELEGRAM_MAX_VIDEO_BYTES || (usesLocalBotApi ? 1900 * 1024 * 1024 : 48 * 1024 * 1024));
+const bot = token ? new Bot(token, { client: { apiRoot: telegramApiRoot } }) : undefined;
+console.log("[worker] Telegram Bot API endpoint", { apiRoot: telegramApiRoot, localBotApi: usesLocalBotApi, maxUploadBytes: maxBytes });
 if (!token) { console.error("[worker] startup blocked: missing TELEGRAM_BOT_TOKEN"); process.exit(1); }
 if (!mongoUrl) { console.error("[worker] startup blocked: missing MONGODB_URL"); process.exit(1); }
 if (!admins.size) { console.warn("[worker] TELEGRAM_ADMIN_IDS is empty; bot will start, but admin-only commands are disabled until an admin ID is configured."); }
@@ -47,7 +50,14 @@ async function retry<T>(label: string, task: () => Promise<T>): Promise<T> {
   let last: unknown;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try { return await task(); }
-    catch (error) { last = error; console.error(label + " attempt " + attempt + " failed:", error); if (attempt < 3) await sleep(attempt * 2000); }
+    catch (error) {
+      const detail = error as any;
+      const message = error instanceof Error ? error.message : String(error);
+      if (Number(detail?.error_code || detail?.errorCode) === 413 || /413|Request Entity Too Large/i.test(message)) {
+        throw new Error("Telegram rejected this video with HTTP 413. The standard cloud Bot API upload limit was exceeded. Use a self-hosted Telegram Bot API server and set TELEGRAM_API_ROOT to its URL for large uploads. This permanent size error is not retried.");
+      }
+      last = error; console.error(label + " attempt " + attempt + " failed:", error); if (attempt < 3) await sleep(attempt * 2000);
+    }
   }
   throw last;
 }

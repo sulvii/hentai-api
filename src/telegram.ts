@@ -161,39 +161,69 @@ async function downloadConvert(source: MediaSource, referer: string) {
   };
   try {
     await log(source.label, "video_download_started", { source: new URL(source.url).hostname });
-    // Prefer a direct HTTP download for real MP4 URLs. This avoids invoking the
-    // ffmpeg-static executable (which can SIGSEGV on some Heroku dynos).
-    const response = await fetch(source.url, { headers, signal: AbortSignal.timeout(15 * 60 * 1000), redirect: "follow" });
-    if (!response.ok || !response.body) throw new Error("Video source HTTP " + response.status + " " + response.statusText);
-    const contentType = (response.headers.get("content-type") || "").toLowerCase();
-    const contentLength = Number(response.headers.get("content-length") || 0);
-    const firstReader = response.body.getReader();
-    if (contentType.includes("text/html") || contentType.includes("application/xhtml")) {
-      await firstReader.cancel().catch(() => undefined);
-      throw new Error("Provider returned an HTML player page instead of a video stream; refusing to pass it to FFmpeg.");
+    // Download ordinary files with Node's Web-Stream bridge. Avoid manually
+    // mixing a locked Fetch reader with Readable.from(), which can produce
+    // stream-state errors on Node 22 under long-running Heroku workers.
+    const headerText = Object.entries(headers).map(([k,v]) => k + ": " + v + "\r\n").join("");
+    const isHls = /\.m3u8(?:$|[?#])/i.test(source.url);
+    let downloadedMp4 = false;
+    if (!isHls) {
+      const response = await fetch(source.url, {
+        headers,
+        signal: AbortSignal.timeout(15 * 60 * 1000),
+        redirect: "follow",
+      });
+      if (!response.ok || !response.body) {
+        throw new Error("Video source HTTP " + response.status + " " + response.statusText);
+      }
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+      const contentLength = Number(response.headers.get("content-length") || 0);
+      if (contentType.includes("text/html") || contentType.includes("application/xhtml")) {
+        await response.body.cancel().catch(() => undefined);
+        throw new Error("Provider returned an HTML page instead of a video file.");
+      }
+      if (contentLength > maxBytes) {
+        await response.body.cancel().catch(() => undefined);
+        throw new Error("Source exceeds TELEGRAM_MAX_VIDEO_BYTES: " + contentLength);
+      }
+      try {
+        await pipeline(
+          Readable.fromWeb(response.body as any),
+          createWriteStream(output, { flags: "wx" }),
+        );
+      } catch (error) {
+        await rm(output, { force: true });
+        throw new Error("Video download stream failed: " + (error instanceof Error ? error.message : String(error)));
+      }
+      const downloaded = await stat(output);
+      if (downloaded.size > maxBytes) {
+        await rm(output, { force: true });
+        throw new Error("Downloaded video exceeds TELEGRAM_MAX_VIDEO_BYTES: " + downloaded.size);
+      }
+      if (downloaded.size < 1024) {
+        await rm(output, { force: true });
+        throw new Error("Provider returned an empty or invalid video response.");
+      }
+      const handle = await open(output, "r");
+      const header = Buffer.alloc(16);
+      await handle.read(header, 0, 16, 0);
+      await handle.close();
+      downloadedMp4 = header.toString("ascii", 4, 8) === "ftyp";
+      if (!downloadedMp4) await rm(output, { force: true });
+      else await log(source.label, "direct_mp4_download_completed", { contentType, contentLength, bytes: downloaded.size });
     }
-    if (contentLength > maxBytes) {
-      await firstReader.cancel().catch(() => undefined);
-      throw new Error("Source exceeds TELEGRAM_MAX_VIDEO_BYTES: " + contentLength);
+    if (downloadedMp4) return await verifyMp4();
+
+    // HLS and non-MP4 streams are handled by FFmpeg from the original URL.
+    await log(source.label, "ffmpeg_conversion_started", { hls: isHls });
+    const baseArgs = ["-hide_banner","-nostdin","-y","-loglevel","warning","-rw_timeout","30000000","-headers",headerText,"-i",source.url];
+    try {
+      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c","copy","-movflags","+faststart","-bsf:a","aac_adtstoasc",output]);
+    } catch (copyError) {
+      await rm(output, { force: true });
+      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","ultrafast","-threads","2","-crf","25","-c:a","aac","-b:a","96k","-threads","2","-movflags","+faststart","-max_muxing_queue_size","1024",output]);
     }
-    const first = await firstReader.read();
-    if (first.done) throw new Error("Video source returned an empty response");
-    const prefix = Buffer.from(first.value);
-    const finalUrl = response.url || source.url;
-    const disposition = response.headers.get("content-disposition") || "";
-    const isMp4 = contentType.includes("video/mp4") || /\.mp4(?:$|[?#])/i.test(finalUrl) || /filename[^;]*\.mp4/i.test(disposition) || (prefix.length >= 8 && prefix.toString("ascii",4,8) === "ftyp");
-    if (isMp4) {
-      const nodeStream = Readable.from((async function* () {
-        yield prefix;
-        while (true) {
-          const part = await firstReader.read();
-          if (part.done) break;
-          yield Buffer.from(part.value);
-        }
-      })());
-      await pipeline(nodeStream, createWriteStream(output, { flags: "wx" }));
-      await log(source.label, "direct_mp4_download_completed", { contentType, contentLength });
-      return await verifyMp4();
+    return await verifyMp4();
     }
     await firstReader.cancel().catch(() => undefined);
     // Non-MP4 streams still require FFmpeg. Keep this path for HLS/other formats.

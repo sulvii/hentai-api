@@ -24,9 +24,9 @@ const bot = token ? new Bot(token) : undefined;
 if (!token) { console.error("[worker] startup blocked: missing TELEGRAM_BOT_TOKEN"); process.exit(1); }
 if (!mongoUrl) { console.error("[worker] startup blocked: missing MONGODB_URL"); process.exit(1); }
 if (!admins.size) { console.error("[worker] startup blocked: missing TELEGRAM_ADMIN_IDS"); process.exit(1); }
-if (!ffmpegPath) { console.error("[worker] startup blocked: ffmpeg-static binary unavailable"); process.exit(1); }
+if (!ffmpegPath) { console.warn("[worker] FFmpeg binary unavailable; direct MP4 uploads remain enabled, HLS/non-MP4 conversion will be unavailable."); }
 
-const client = new MongoClient(mongoUrl);
+const client = new MongoClient(mongoUrl, { serverSelectionTimeoutMS: 15000, connectTimeoutMS: 10000, maxPoolSize: 5, minPoolSize: 0 });
 const db = client.db();
 const mappings = db.collection<{ slug: string; channelId: string }>("telegram_channel_mappings");
 const jobs = db.collection("telegram_upload_jobs");
@@ -123,7 +123,8 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
 }
 function runFfmpeg(args: string[], timeoutMs = 45 * 60 * 1000): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(ffmpegPath!, args, { stdio: ["ignore","ignore","pipe"] });
+    if (!ffmpegPath) return reject(new Error("FFmpeg binary is unavailable on this Heroku dyno; direct MP4 upload is still supported."));
+    const child = spawn(ffmpegPath, args, { stdio: ["ignore","ignore","pipe"] });
     let stderr = "";
     let settled = false;
     const finish = (error?: Error) => {
@@ -345,12 +346,49 @@ bot!.command("status",async ctx=>{
   const recent=await jobs.find({}).sort({updatedAt:-1}).limit(10).toArray();
   return ctx.reply(recent.length?recent.map(x=>String(x.slug)+" — "+String(x.status)).join("\n"):"No upload jobs recorded.");
 });
+function describeError(error: unknown) {
+  const e = error instanceof Error ? error : new Error(String(error));
+  const detail = e as Error & { code?: unknown; cause?: unknown; syscall?: unknown; hostname?: unknown };
+  return {
+    name: e.name,
+    message: e.message,
+    code: detail.code == null ? undefined : String(detail.code),
+    syscall: detail.syscall == null ? undefined : String(detail.syscall),
+    hostname: detail.hostname == null ? undefined : String(detail.hostname),
+    cause: detail.cause instanceof Error ? { name: detail.cause.name, message: detail.cause.message } : detail.cause == null ? undefined : String(detail.cause),
+    stack: e.stack
+  };
+}
+async function connectDatabase() {
+  let attempt = 0;
+  while (true) {
+    attempt += 1;
+    try {
+      console.log("[worker] startup phase: mongodb_connect", { attempt });
+      await client.connect();
+      console.log("[worker] startup phase: mongodb_indexes");
+      await mappings.createIndex({slug:1},{unique:true});
+      await jobs.createIndex({slug:1},{unique:true});
+      await logs.createIndex({slug:1,at:-1});
+      console.log("[worker] MongoDB connected and indexes ready");
+      return;
+    } catch (error) {
+      console.error("[worker] MongoDB startup failed; worker will remain alive and retry", {
+        attempt,
+        error: describeError(error)
+      });
+      await sleep(Math.min(30000, 1000 * Math.pow(2, Math.min(attempt - 1, 5))));
+    }
+  }
+}
 async function main(){
-  await client.connect();
-  await mappings.createIndex({slug:1},{unique:true});
-  await jobs.createIndex({slug:1},{unique:true});
-  await logs.createIndex({slug:1,at:-1});
+  await connectDatabase();
+  console.log("[worker] startup phase: telegram_polling");
   console.log("Telegram worker started. Automatic uploads remain disabled until manual provider tests pass.");
   await bot!.start();
 }
-main().catch(error=>{console.error("Telegram worker stopped:",error);process.exit(1);});
+main().catch(error=>{
+  console.error("[worker] fatal main-loop failure:", JSON.stringify(describeError(error)));
+  console.error(error);
+  process.exit(1);
+});

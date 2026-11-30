@@ -169,7 +169,7 @@ async function compressForTelegram(input: string, targetBytes = cloudBotApiLimit
   if (!Number.isFinite(duration) || duration <= 0) throw new Error("Invalid video duration; cannot safely size compression.");
   const dir = await mkdtemp(join(tmpdir(), "hanimenew-compressed-"));
   const output = join(dir, "episode-compressed.mp4");
-  const totalBitrate = Math.floor((targetBytes * 8 / duration) * 0.90);
+  const totalBitrate = Math.floor((targetBytes * 8 / duration) * 0.82);
   const audioBitrate = Math.min(96000, Math.max(48000, Math.floor(totalBitrate * 0.16)));
   const videoBitrate = totalBitrate - audioBitrate;
   if (videoBitrate < 100000) throw new Error("Episode is too long to fit Telegram's configured upload limit at an acceptable minimum bitrate.");
@@ -182,7 +182,7 @@ async function compressForTelegram(input: string, targetBytes = cloudBotApiLimit
       "-c:v","libx264","-preset","veryfast","-b:v",String(videoBitrate),
       "-maxrate",String(videoBitrate),"-bufsize",String(videoBitrate * 2),
       "-c:a","aac","-b:a",String(audioBitrate),
-      "-movflags","+faststart","-fs",String(targetBytes - 512 * 1024),output
+      "-movflags","+faststart",output
     ].filter(arg => arg !== " "));
     const info = await stat(output);
     if (info.size < 1024 * 1024 || info.size > targetBytes) throw new Error("Compressed result did not fit the Telegram upload limit (" + info.size + " bytes).");

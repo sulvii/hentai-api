@@ -53,40 +53,82 @@ export class WatchHentai {
     const rows = Array.isArray(data.episodes) ? data.episodes : [];
     return { title:String(data.title || slug), slug, poster:String(data.poster || data.seriesPoster || ""), synopsis:String(data.synopsis || ""), genres:Array.isArray(data.genres) ? data.genres.map((g:any)=>String(g.name || g)).filter(Boolean) : [], episodes:rows.map((e:any)=>({number:Number(e.number || 0),title:String(e.title || "Episode"),slug:String(e.url || e.slug || "").split("/").filter(Boolean).pop() || ""})).filter((e:WatchHentaiEpisode)=>e.slug && /^[a-zA-Z0-9-]+$/.test(e.slug)) };
   }
+  private normalizeVideoUrl(value: unknown): string {
+    if (typeof value !== "string") return "";
+    try {
+      const url = new URL(value.trim());
+      if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+      const host = url.hostname.toLowerCase();
+      if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+          /^(127\\.|10\\.|192\\.168\\.|169\\.254\\.|0\\.)/.test(host) ||
+          /^172\\.(1[6-9]|2[0-9]|3[01])\\./.test(host) || host === "::1") return "";
+      return url.toString();
+    } catch { return ""; }
+  }
+  private collectVideoSources(payload: any): Array<{src:string;type?:string;label:string}> {
+    const found: Array<{src:string;type?:string;label:string}> = [];
+    const add = (entry:any, fallbackLabel="Download") => {
+      if (typeof entry === "string") {
+        const src = this.normalizeVideoUrl(entry);
+        if (src) found.push({src,type:"video/mp4",label:fallbackLabel});
+        return;
+      }
+      if (!entry || typeof entry !== "object") return;
+      const raw = entry.src || entry.url || entry.file || entry.href || entry.link;
+      const src = this.normalizeVideoUrl(raw);
+      if (src) found.push({src,type:String(entry.type || "video/mp4"),label:String(entry.label || entry.quality || entry.resolution || entry.host || fallbackLabel)});
+    };
+    const containers = [
+      payload?.player?.sources, payload?.sources, payload?.downloads,
+      payload?.download?.sources, payload?.player?.files, payload?.files
+    ];
+    for (const list of containers) if (Array.isArray(list)) for (const entry of list) add(entry);
+    add(payload?.player?.src, "Player");
+    add(payload?.player?.file, "Player file");
+    add(payload?.src, "Direct source");
+    add(payload?.file, "Direct file");
+    add(payload?.url, "Direct URL");
+    const unique = new Map<string,{src:string;type?:string;label:string}>();
+    for (const source of found) unique.set(source.src,source);
+    return [...unique.values()];
+  }
   public async watch(slug: string): Promise<WatchHentaiWatch> {
     const safe = safeSlug(slug);
     let data: any = {};
     let watchError: unknown;
     try { data = await this.get("/watch/" + encodeURIComponent(safe)); }
     catch (error) { watchError = error; }
-    const player = data.player || {};
-    const rawWatchSources = Array.isArray(player.sources) ? player.sources : [];
-    const direct = rawWatchSources.length ? rawWatchSources : (player.src ? [{src:player.src,type:player.type || "video/mp4",label:"Default"}] : []);
-    let cleanSources = direct.filter((s:any)=>typeof s.src === "string" && /^https:\/\//i.test(s.src)).map((s:any)=>({src:s.src,type:String(s.type || "video/mp4"),label:String(s.label || "Default")}));
-    // The streaming player may expose no usable source when its iframe scraper is
-    // blocked. The API has a separate download endpoint that extracts CDN links.
+    let cleanSources = this.collectVideoSources(data);
+    let download: any = {};
+    let downloadError: unknown;
     if (!cleanSources.length) {
-      const download = await this.get("/download/" + encodeURIComponent(safe));
-      const downloads = Array.isArray(download.sources) ? download.sources : [];
-      cleanSources = downloads
-        .filter((s:any)=>typeof s.url === "string" && /^https:\/\//i.test(s.url))
-        .map((s:any)=>({src:s.url,type:"video/mp4",label:String(s.label || s.host || "Download source")}));
-      if (!data || !Object.keys(data).length) data = download;
-      if (!cleanSources.length) {
-        const detail = watchError ? " Watch endpoint: " + String(watchError) : "";
-        throw new Error("WatchHentai returned no direct HTTPS stream or download URLs for this episode." + detail);
-      }
+      try {
+        download = await this.get("/download/" + encodeURIComponent(safe));
+        cleanSources = this.collectVideoSources(download);
+      } catch (error) { downloadError = error; }
     }
+    if (!cleanSources.length) {
+      const keys = (value:any) => value && typeof value === "object" ? Object.keys(value).join(",") : typeof value;
+      throw new Error(
+        "WatchHentai API returned no usable HTTP(S) video URLs. " +
+        "watch keys=[" + keys(data) + "], player keys=[" + keys(data?.player) + "], " +
+        "download keys=[" + keys(download) + "]. " +
+        (watchError ? "watch error=" + String(watchError) + ". " : "") +
+        (downloadError ? "download error=" + String(downloadError) : "Check whether the source episode has download buttons.")
+      );
+    }
+    const meta = Object.keys(data || {}).length ? data : download;
+    const player = meta.player || {};
     return {
-      title:String(data.title || slug),
-      seriesTitle:String(data.seriesTitle || data.title || slug),
-      episodeTitle:String(data.episodeTitle || ""),
-      url:String(data.url || data.watchUrl || ""),
-      synopsis:String(data.synopsis || data.description || ""),
-      seriesPoster:String(data.seriesPoster || ""),
-      thumbnail:String(data.thumbnail || ""),
+      title:String(meta.title || safe),
+      seriesTitle:String(meta.seriesTitle || meta.title || safe),
+      episodeTitle:String(meta.episodeTitle || ""),
+      url:String(meta.url || meta.watchUrl || ""),
+      synopsis:String(meta.synopsis || meta.description || ""),
+      seriesPoster:String(meta.seriesPoster || ""),
+      thumbnail:String(meta.thumbnail || ""),
       playerThumbnail:String(player.thumbnail || ""),
-      genres:Array.isArray(data.genres) ? data.genres.map((g:any)=>String(g.name || g)).filter(Boolean) : [],
+      genres:Array.isArray(meta.genres) ? meta.genres.map((g:any)=>String(g.name || g)).filter(Boolean) : [],
       sources:cleanSources
     };
   }

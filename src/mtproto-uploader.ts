@@ -22,31 +22,16 @@ export async function getUserUploader(): Promise<TelegramClient> {
       const telegramSession = new StringSession(session);
       await telegramSession.load();
 
-      // Some browser-generated StringSessions retain Telegram's IPv6 DC
-      // address. Heroku dynos in this app cannot route that IPv6 path
-      // (ENETUNREACH). Preserve the account's DC/auth key, but pin its
-      // endpoint to the published IPv4 address for that same production DC.
-      const ipv4ByDc: Record<number, string> = {
-        1: "149.154.175.53",
-        2: "149.154.167.51",
-        3: "149.154.175.100",
-        4: "149.154.167.91",
-        5: "91.108.56.130",
-      };
-      const dcId = telegramSession.dcId;
-      const ipv4 = ipv4ByDc[dcId];
-      if (!ipv4) {
-        throw new Error("Unsupported Telegram data-centre ID in session: " + dcId);
-      }
-      if (telegramSession.serverAddress.includes(":")) {
-        telegramSession.setDC(dcId, ipv4, 443);
-        console.log("[mtproto] replaced unreachable IPv6 DC endpoint with IPv4", { dcId });
-      }
-
+      // Do not pin Telegram DCs to hard-coded IP addresses. Telegram rotates
+      // DC endpoints; a stale/wrong IPv4 address can answer with transport 404
+      // (auth key not found) even though the session itself is valid. Let
+      // Teleproto use Telegram's current DC configuration and IPv4 address
+      // rotation. IPv6 remains disabled for Heroku's IPv4-only network.
       const client = new TelegramClient(telegramSession, apiId, apiHash, {
         useIPV6: false,
-        connectionRetries: 1,
-        autoReconnect: false,
+        connectionRetries: 5,
+        retryDelay: 1000,
+        autoReconnect: true,
         entityCache: { max: 256, ttl: 30 * 60 * 1000 },
       });
       await client.connect();

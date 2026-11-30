@@ -121,11 +121,11 @@ export class WatchHentai {
         const attrs = ["src","data-src","data-litespeed-src","data-lazy-src","data-url","data-iframe-src","data-player","href"];
         for (const attr of attrs) {
           // Parse HTML attributes without a quote-heavy dynamic string regex.
-          const attrPattern = /([^\\s=]+)\\s*=\\s*(?:"([^"]*)"|'([^']*)')/g;
+          const attrPattern = /([^\s=]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')/g;
           let m: RegExpExecArray | null = null;
           for (const candidate of tag.matchAll(attrPattern)) {
             if (candidate[1].toLowerCase() === attr) {
-              m = [candidate[0], candidate[2] ?? candidate[3] ?? ""] as unknown as RegExpExecArray;
+              m = [candidate[0], "", candidate[2] ?? candidate[3] ?? ""] as unknown as RegExpExecArray;
               break;
             }
           }

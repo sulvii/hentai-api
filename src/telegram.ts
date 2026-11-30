@@ -1,17 +1,18 @@
 import { Bot, InputFile } from "grammy";
 import { MongoClient } from "mongodb";
 import { mkdtemp, rm, stat, open } from "node:fs/promises";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { rename } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import ffmpegPath from "ffmpeg-static";
 import Hanime from "./providers/hanime";
 import { HentaiHaven } from "./providers/hentai-haven";
 import { WatchHentai } from "./providers/watchhentai";
+import { sendLargeVideoWithUserSession } from "./mtproto-uploader";
 
 console.log("[worker] boot", { node: process.version, platform: process.platform });
 process.on("uncaughtException", error => { console.error("[worker] uncaught exception:", error); process.exit(1); });
@@ -45,6 +46,28 @@ const watchHentai = new WatchHentai(process.env.WATCHHENTAI_API_BASE || "https:/
 const mainChannel = process.env.MAIN_CHANNEL || "";
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let amount = value, unit = 0;
+  while (amount >= 1024 && unit < units.length - 1) { amount /= 1024; unit++; }
+  return amount.toFixed(unit >= 2 ? 2 : 1) + " " + units[unit];
+}
+function formatElapsed(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(safe / 3600), minutes = Math.floor((safe % 3600) / 60), secs = safe % 60;
+  return hours ? hours + "h, " + minutes + "m, " + secs + "s" : minutes ? minutes + "m, " + secs + "s" : secs + "s";
+}
+async function* uploadStreamWithProgress(file: string, total: number, onProgress: (current: number, total: number) => void): AsyncGenerator<Buffer> {
+  let current = 0;
+  for await (const chunk of createReadStream(file)) {
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as any);
+    current += data.length;
+    onProgress(current, total);
+    yield data;
+  }
+}
+
 const log = async (slug: string, event: string, details: Record<string, unknown> = {}) => {
   const entry = { slug, event, details, at: new Date() };
   console.log(JSON.stringify(entry));
@@ -120,6 +143,21 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
     try {
       const info = await hanime.getInfo(slug);
       title = String(info.title || slug);
+      const tags = Array.isArray(info.tags)
+        ? info.tags.map((tag: any) => String(typeof tag === "string" ? tag : tag?.text || "")).filter(Boolean)
+        : [];
+      // Populate the same optional anime information card used by the other
+      // providers. Public HAnime search metadata also supplies poster/cover
+      // fields when the hosted video page itself is blocked.
+      currentMetadata = {
+        title,
+        synopsis: String(info.description || ""),
+        poster: String(info.posterUrl || info.coverUrl || ""),
+        thumbnail: String(info.posterUrl || info.coverUrl || ""),
+        genres: tags,
+        episodeTitle: "Episode",
+        sourceUrl: "https://hanime.tv/videos/hentai/" + encodeURIComponent(slug),
+      };
     } catch (error) {
       // Metadata is optional for upload; a blocked HTML page must not discard a valid manifest.
       console.warn("Hanime metadata unavailable; using slug as title:", String(error));
@@ -151,6 +189,19 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
     return { title: String(info.title || decoded), referer: "https://hentaihaven.xxx/", sources };
   }
   throw new Error("Provider key required. Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
+}
+async function createVideoThumbnail(videoFile: string, outputFile: string): Promise<boolean> {
+  if (!ffmpegPath) return false;
+  try {
+    await runFfmpeg(["-hide_banner","-nostdin","-y","-loglevel","error","-ss","00:00:01","-i",videoFile,"-frames:v","1","-vf","scale=320:320:force_original_aspect_ratio=decrease","-q:v","5",outputFile], 120000);
+    const info = await stat(outputFile);
+    if (info.size <= 0 || info.size >= 200 * 1024) { await rm(outputFile,{force:true}); return false; }
+    return true;
+  } catch (error) {
+    console.warn("[worker] generated video thumbnail unavailable; Telegram may create its own:", String(error));
+    await rm(outputFile,{force:true});
+    return false;
+  }
 }
 async function probeDurationSeconds(file: string): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -362,6 +413,9 @@ async function uploadEpisode(key: string, requestedBy: number) {
         await log(key,"video_converted_and_verified",{ bytes:video.size, source:source.label });
         let destination = requestedDestination;
         const metadata = currentMetadata;
+        const thumbnailPath = join(video.dir, "telegram-thumbnail.jpg");
+        const hasVideoThumbnail = await createVideoThumbnail(video.file, thumbnailPath);
+        if (hasVideoThumbnail) await log(key,"video_thumbnail_generated",{ bytes:(await stat(thumbnailPath)).size, width:320 });
         const stickerId = process.env.PRIORITY_STICKER_ID || process.env.STICKER_ID || "";
         const infoCaption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.synopsis ? `<blockquote>${escapeHtml(metadata.synopsis).slice(0,1800)}</blockquote>` : "", metadata?.genres?.length ? `<b>Genres:</b> ${escapeHtml(metadata.genres.join(", "))}` : "", metadata?.sourceUrl ? `<a href="${metadata.sourceUrl}">Source</a>` : ""].filter(Boolean).join("\n\n").slice(0,1024);
         if (metadata?.poster && /^https:\/\//i.test(metadata.poster)) {
@@ -379,9 +433,62 @@ async function uploadEpisode(key: string, requestedBy: number) {
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional priority sticker failed:", String(e)); } }
         let uploadFile = video.file;
         let uploadBytes = video.size;
-        const sendVideoTo = async (chatId: string, file: string) => retry("Telegram sendVideo", async () => {
-          await bot!.api.sendVideo(chatId,new InputFile(file),{ caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n"), parse_mode:"HTML", supports_streaming:true });
-        });
+        const sendVideoTo = async (chatId: string, file: string) => {
+          const fileInfo = await stat(file);
+          const configuredLog = await settings.findOne({ key: "log_channel" }).catch(() => null);
+          const progressChat = String(configuredLog?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || requestedBy);
+          let progressMessage: any;
+          try {
+            progressMessage = await bot!.api.sendMessage(progressChat, "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\n<blockquote><b>Status:</b> Uploading\n<code>[□□□□□□□□□□□□]</code> 0.00%</blockquote>\n<blockquote><b>Size:</b> 0 B out of ~ " + formatBytes(fileInfo.size) + "\n<b>Speed:</b> 0 B/s\n<b>Time Took:</b> 0s\n<b>Time Left:</b> calculating…</blockquote>\n<b>File(s) Encoded:</b> 1 / 1", { parse_mode: "HTML" });
+          } catch (progressStartError) {
+            console.warn("[worker] could not create upload progress message:", String(progressStartError));
+          }
+          const startedAt = Date.now();
+          let lastEditAt = 0;
+          let editChain = Promise.resolve();
+          const updateProgress = (current: number, total: number) => {
+            if (!progressMessage) return;
+            const now = Date.now();
+            if (current < total && now - lastEditAt < 3000) return;
+            lastEditAt = now;
+            const elapsed = Math.max(0.001, (now - startedAt) / 1000);
+            const percent = Math.min(100, current / Math.max(1, total) * 100);
+            const speed = current / elapsed, eta = speed > 0 ? (total - current) / speed : 0;
+            const filled = Math.min(12, Math.floor(percent / (100 / 12)));
+            const bar = "●".repeat(filled) + "○".repeat(12 - filled);
+            const body = "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\n<blockquote><b>Status:</b> Uploading\n<code>[" + bar + "]</code> " + percent.toFixed(2) + "%</blockquote>\n<blockquote><b>Size:</b> " + formatBytes(current) + " out of ~ " + formatBytes(total) + "\n<b>Speed:</b> " + formatBytes(speed) + "/s\n<b>Time Took:</b> " + formatElapsed(elapsed) + "\n<b>Time Left:</b> " + formatElapsed(eta) + "</blockquote>\n<b>File(s) Encoded:</b> 1 / 1";
+            editChain = editChain.then(() => bot!.api.editMessageText(progressMessage.chat.id, progressMessage.message_id, body, { parse_mode: "HTML" })).catch(error => {
+              console.warn("[worker] upload progress edit failed (upload continues):", String(error));
+            });
+          };
+          try {
+            const caption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n");
+            let sentMessage: any;
+            if (fileInfo.size > cloudBotApiLimitBytes && (process.env.TELEGRAM_USER_SESSION || "").trim()) {
+              // Large files use the separate admin account over MTProto; preserve the original HD file.
+              sentMessage = await sendLargeVideoWithUserSession({
+                chatId, file, caption,
+                thumbnail: hasVideoThumbnail ? thumbnailPath : undefined,
+                onProgress: updateProgress,
+              });
+            } else {
+              sentMessage = await bot!.api.sendVideo(chatId, new InputFile(uploadStreamWithProgress(file, fileInfo.size, updateProgress), basename(file)), {
+                caption, parse_mode: "HTML", supports_streaming: true,
+                ...(hasVideoThumbnail ? { thumbnail: new InputFile(thumbnailPath) } : {}),
+              });
+            }
+            updateProgress(fileInfo.size, fileInfo.size);
+            await editChain;
+            if (progressMessage) {
+              const finalBody = "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\n<blockquote><b>Status:</b> Uploaded\n<code>[●●●●●●●●●●●●]</code> 100.00%</blockquote>\n<blockquote><b>Size:</b> " + formatBytes(fileInfo.size) + " out of ~ " + formatBytes(fileInfo.size) + "\n<b>Speed:</b> —\n<b>Time Took:</b> " + formatElapsed((Date.now() - startedAt) / 1000) + "\n<b>Time Left:</b> 0s</blockquote>\n<b>File(s) Encoded:</b> 1 / 1";
+              await bot!.api.editMessageText(progressMessage.chat.id, progressMessage.message_id, finalBody, { parse_mode: "HTML" }).catch(() => undefined);
+            }
+            return sentMessage;
+          } catch (uploadError) {
+            await editChain;
+            throw uploadError;
+          }
+        };
         // Self-hosted Bot API: keep 200–500 MiB episodes untouched; shrink only >500 MiB to ~425 MiB.
         if (usesLocalBotApi && uploadBytes > largeEpisodeThresholdBytes) {
           await log(key,"large_episode_compression_started",{ originalBytes:uploadBytes,targetBytes:largeEpisodeTargetBytes });
@@ -481,7 +588,7 @@ bot!.command("setlogchannel",async ctx=>{
   const channelId=String(ctx.match || "").trim().replace(/^<|>$/g,"");
   if(!channelId) {
     const current=await settings.findOne({key:"log_channel"});
-    return ctx.reply("Usage: /setlogchannel <@channelusername or -100...>\\nCurrent log channel: "+String(current?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || "not set"));
+    return ctx.reply("Usage: /setlogchannel <@channelusername or -100...>\nCurrent log channel: "+String(current?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || "not set"));
   }
   if(!/^(?:@?[A-Za-z0-9_]{5,}|-100\d+)$/.test(channelId)) return ctx.reply("Use a public channel @username or numeric -100... channel ID.");
   await settings.updateOne({key:"log_channel"},{$set:{key:"log_channel",value:channelId,updatedAt:new Date()}},{upsert:true});

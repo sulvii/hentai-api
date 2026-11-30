@@ -157,7 +157,7 @@ async function probeDurationSeconds(file: string): Promise<number> {
     child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-12000); });
     child.on("error", reject);
     child.on("close", () => {
-      const match = stderr.match(/Duration:\\s*(\\d{2}):(\\d{2}):(\\d{2}(?:\\.\\d+)?)/);
+      const match = stderr.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/);
       if (!match) return reject(new Error("Could not determine video duration for size-targeted compression."));
       resolve(Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]));
     });

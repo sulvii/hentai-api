@@ -120,6 +120,21 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
     try {
       const info = await hanime.getInfo(slug);
       title = String(info.title || slug);
+      const tags = Array.isArray(info.tags)
+        ? info.tags.map((tag: any) => String(typeof tag === "string" ? tag : tag?.text || "")).filter(Boolean)
+        : [];
+      // Populate the same optional anime information card used by the other
+      // providers. Public HAnime search metadata also supplies poster/cover
+      // fields when the hosted video page itself is blocked.
+      currentMetadata = {
+        title,
+        synopsis: String(info.description || ""),
+        poster: String(info.posterUrl || info.coverUrl || ""),
+        thumbnail: String(info.posterUrl || info.coverUrl || ""),
+        genres: tags,
+        episodeTitle: "Episode",
+        sourceUrl: "https://hanime.tv/videos/hentai/" + encodeURIComponent(slug),
+      };
     } catch (error) {
       // Metadata is optional for upload; a blocked HTML page must not discard a valid manifest.
       console.warn("Hanime metadata unavailable; using slug as title:", String(error));

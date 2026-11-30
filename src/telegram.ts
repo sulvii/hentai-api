@@ -23,7 +23,7 @@ const maxBytes = Number(process.env.TELEGRAM_MAX_VIDEO_BYTES || 1900 * 1024 * 10
 const bot = token ? new Bot(token) : undefined;
 if (!token) { console.error("[worker] startup blocked: missing TELEGRAM_BOT_TOKEN"); process.exit(1); }
 if (!mongoUrl) { console.error("[worker] startup blocked: missing MONGODB_URL"); process.exit(1); }
-if (!admins.size) { console.error("[worker] startup blocked: missing TELEGRAM_ADMIN_IDS"); process.exit(1); }
+if (!admins.size) { console.warn("[worker] TELEGRAM_ADMIN_IDS is empty; bot will start, but admin-only commands are disabled until an admin ID is configured."); }
 if (!ffmpegPath) { console.warn("[worker] FFmpeg binary unavailable; direct MP4 uploads remain enabled, HLS/non-MP4 conversion will be unavailable."); }
 
 const client = new MongoClient(mongoUrl, { serverSelectionTimeoutMS: 15000, connectTimeoutMS: 10000, maxPoolSize: 5, minPoolSize: 0 });
@@ -384,11 +384,35 @@ async function connectDatabase() {
 async function main(){
   await connectDatabase();
   console.log("[worker] startup phase: telegram_polling");
-  console.log("Telegram worker started. Automatic uploads remain disabled until manual provider tests pass.");
-  await bot!.start();
+  console.log("[worker] Telegram worker starting", {
+    adminCount: admins.size,
+    ffmpegAvailable: Boolean(ffmpegPath),
+    mongoConfigured: Boolean(mongoUrl),
+  });
+  let attempt = 0;
+  while (true) {
+    try {
+      console.log("[worker] starting Telegram long polling", { attempt: attempt + 1 });
+      await bot!.start({
+        onStart: (info) => console.log("[worker] Telegram polling connected", { username: info.username }),
+      });
+      // bot.start() normally runs until stopped. If it returns, restart polling.
+      console.warn("[worker] Telegram polling stopped unexpectedly; restarting");
+      attempt = 0;
+    } catch (error) {
+      attempt += 1;
+      console.error("[worker] Telegram polling failed; worker will retry", {
+        attempt,
+        error: describeError(error),
+      });
+      try { await bot!.stop(); } catch { /* polling may already be stopped */ }
+      await sleep(Math.min(60000, 2000 * Math.pow(2, Math.min(attempt - 1, 5))));
+    }
+  }
 }
 main().catch(error=>{
-  console.error("[worker] fatal main-loop failure:", JSON.stringify(describeError(error)));
+  console.error("[worker] fatal startup failure:", JSON.stringify(describeError(error)));
   console.error(error);
-  process.exit(1);
+  // Do not mask the original stack; Heroku will restart only on an unrecoverable startup failure.
+  process.exitCode = 1;
 });

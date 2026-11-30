@@ -1,6 +1,9 @@
 import { Bot, InputFile } from "grammy";
 import { MongoClient } from "mongodb";
 import { mkdtemp, rm, stat, open } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -146,25 +149,55 @@ async function downloadConvert(source: MediaSource, referer: string) {
   const dir = await mkdtemp(join(tmpdir(), "hanimenew-"));
   const output = join(dir, "episode.mp4");
   const headers = { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125 Safari/537.36", "Referer": referer, ...(source.headers || {}) };
-  const headerText = Object.entries(headers).map(([k,v]) => k + ": " + v + "\r\n").join("");
-  const baseArgs = ["-hide_banner","-nostdin","-y","-loglevel","warning","-rw_timeout","30000000","-headers",headerText,"-i",source.url];
+  const verifyMp4 = async () => {
+    const info = await stat(output);
+    if (info.size < 1024 * 1024 || info.size > maxBytes) throw new Error("Downloaded video size is invalid or exceeds TELEGRAM_MAX_VIDEO_BYTES: " + info.size);
+    const handle = await open(output, "r");
+    const header = Buffer.alloc(16);
+    await handle.read(header, 0, 16, 0);
+    await handle.close();
+    if (header.toString("ascii",4,8) !== "ftyp") throw new Error("Downloaded file is not a valid MP4 container");
+    return { dir, file: output, size: info.size };
+  };
   try {
-    await log(source.label, "ffmpeg_conversion_started", { source: new URL(source.url).hostname });
-    // First try a fast stream-copy/remux; only transcode when the source codecs/container require it.
+    await log(source.label, "video_download_started", { source: new URL(source.url).hostname });
+    // Prefer a direct HTTP download for real MP4 URLs. This avoids invoking the
+    // ffmpeg-static executable (which can SIGSEGV on some Heroku dynos).
+    const response = await fetch(source.url, { headers, signal: AbortSignal.timeout(15 * 60 * 1000), redirect: "follow" });
+    if (!response.ok || !response.body) throw new Error("Video source HTTP " + response.status + " " + response.statusText);
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+    const contentLength = Number(response.headers.get("content-length") || 0);
+    if (contentLength > maxBytes) throw new Error("Source exceeds TELEGRAM_MAX_VIDEO_BYTES: " + contentLength);
+    const firstReader = response.body.getReader();
+    const first = await firstReader.read();
+    if (first.done) throw new Error("Video source returned an empty response");
+    const prefix = Buffer.from(first.value);
+    const isMp4 = contentType.includes("video/mp4") || (prefix.length >= 8 && prefix.toString("ascii",4,8) === "ftyp");
+    if (isMp4) {
+      const nodeStream = Readable.from((async function* () {
+        yield prefix;
+        while (true) {
+          const part = await firstReader.read();
+          if (part.done) break;
+          yield Buffer.from(part.value);
+        }
+      })());
+      await pipeline(nodeStream, createWriteStream(output, { flags: "wx" }));
+      await log(source.label, "direct_mp4_download_completed", { contentType, contentLength });
+      return await verifyMp4();
+    }
+    await firstReader.cancel().catch(() => undefined);
+    // Non-MP4 streams still require FFmpeg. Keep this path for HLS/other formats.
+    const headerText = Object.entries(headers).map(([k,v]) => k + ": " + v + "\r\n").join("");
+    const baseArgs = ["-hide_banner","-nostdin","-y","-loglevel","warning","-rw_timeout","30000000","-headers",headerText,"-i",source.url];
+    await log(source.label, "ffmpeg_conversion_started", { contentType });
     try {
       await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c","copy","-movflags","+faststart","-bsf:a","aac_adtstoasc",output]);
     } catch (copyError) {
       await rm(output, { force: true });
       await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","ultrafast","-threads","2","-crf","25","-c:a","aac","-b:a","96k","-threads","2","-movflags","+faststart","-max_muxing_queue_size","1024",output]);
     }
-    const info = await stat(output);
-    if (info.size < 1024 * 1024 || info.size > maxBytes) throw new Error("Converted video size is invalid or exceeds TELEGRAM_MAX_VIDEO_BYTES: " + info.size);
-    const handle = await open(output, "r");
-    const header = Buffer.alloc(16);
-    await handle.read(header, 0, 16, 0);
-    await handle.close();
-    if (header.toString("ascii",4,8) !== "ftyp") throw new Error("FFmpeg output is not a valid MP4 file");
-    return { dir, file: output, size: info.size };
+    return await verifyMp4();
   } catch (error) {
     await rm(dir, { recursive:true, force:true });
     throw error;

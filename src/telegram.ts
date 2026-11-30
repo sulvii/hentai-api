@@ -193,7 +193,7 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
 async function createVideoThumbnail(videoFile: string, outputFile: string): Promise<boolean> {
   if (!ffmpegPath) return false;
   try {
-    await runFfmpeg(["-hide_banner","-nostdin","-y","-loglevel","error","-ss","00:00:01","-i",videoFile,"-frames:v","1","-vf","scale=320:320:force_original_aspect_ratio=decrease","-q:v","5",outputFile], 120000);
+    await runFfmpeg(["-hide_banner","-nostdin","-y","-loglevel","error","-threads","1","-filter_threads","1","-ss","00:00:01","-i",videoFile,"-frames:v","1","-vf","scale=320:320:force_original_aspect_ratio=decrease","-q:v","5",outputFile], 120000);
     const info = await stat(outputFile);
     if (info.size <= 0 || info.size >= 200 * 1024) { await rm(outputFile,{force:true}); return false; }
     return true;
@@ -348,25 +348,18 @@ async function downloadConvert(source: MediaSource, referer: string) {
       else await log(source.label, "direct_mp4_download_completed", { contentType, contentLength, bytes: downloaded.size });
     }
     if (downloadedMp4) {
-      // Normalize every episode to a true 16:9 landscape frame while preserving
-      // aspect ratio (letterbox/pillarbox instead of stretching or cropping).
-      // CRF 20 keeps the master encode visually clean; only >500 MiB is later
-      // size-targeted on a self-hosted Bot API.
-      if (!ffmpegPath) return await verifyMp4();
-      const normalized = join(dir, "episode-16x9.mp4");
-      await log(source.label, "landscape_hd_normalization_started", { width:1280, height:720, mode:"fit-and-pad", crf:20 });
-      await runFfmpeg([
-        "-hide_banner","-nostdin","-y","-loglevel","warning","-i",output,
-        "-map","0:v:0","-map","0:a:0?",
-        "-vf","scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1",
-        "-c:v","libx264","-preset","medium","-crf","20",
-        "-c:a","aac","-b:a","160k",
-        "-movflags","+faststart",normalized
-      ]);
-      await rename(normalized, output);
-      const normalizedInfo = await verifyMp4();
-      await log(source.label, "landscape_hd_normalization_completed", { bytes:normalizedInfo.size, width:1280, height:720, aspectRatio:"16:9" });
-      return normalizedInfo;
+      // A valid source MP4 is already uploadable. Do not re-encode it to 720p:
+      // libx264's medium preset caused R14 memory-quota failures on small Heroku
+      // dynos, wasted CPU, and changed the original file size/quality. Preserve
+      // the provider's original resolution, bitrate and audio; FFmpeg is used
+      // only for the small single-frame thumbnail later in the upload flow.
+      const verified = await verifyMp4();
+      await log(source.label, "direct_mp4_passthrough_ready", {
+        bytes: verified.size,
+        transcoded: false,
+        quality: "source-original",
+      });
+      return verified;
     }
 
     // HLS/non-MP4 media is converted to a landscape 16:9 MP4.
@@ -376,7 +369,7 @@ async function downloadConvert(source: MediaSource, referer: string) {
       await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c","copy","-movflags","+faststart","-bsf:a","aac_adtstoasc",output]);
     } catch (copyError) {
       await rm(output, { force: true });
-      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","ultrafast","-threads","2","-crf","25","-c:a","aac","-b:a","96k","-threads","2","-movflags","+faststart","-max_muxing_queue_size","1024",output]);
+      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","ultrafast","-threads","1","-crf","25","-c:a","aac","-b:a","96k","-threads","1","-movflags","+faststart","-max_muxing_queue_size","1024",output]);
     }
     return await verifyMp4();
   } catch (error) {

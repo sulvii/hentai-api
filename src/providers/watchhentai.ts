@@ -76,7 +76,7 @@ export class WatchHentai {
       const path = url.pathname.toLowerCase();
       // Never mistake an embedded player/web page for a downloadable video.
       // Accept only explicit video MIME types or recognizable media-file paths.
-      const mediaPath = /\\.(mp4|m3u8|mpd|webm|mkv|mov|ts)$/.test(path);
+      const mediaPath = /\.(mp4|m3u8|mpd|webm|mkv|mov|ts)$/i.test(path);
       const videoMime = type.startsWith("video/") || type.includes("mpegurl") || type.includes("dash+xml");
       if (!mediaPath && !videoMime) return;
       found.push({
@@ -92,7 +92,17 @@ export class WatchHentai {
     for (const list of containers) if (Array.isArray(list)) for (const entry of list) add(entry);
     // player.src is frequently an iframe/player HTML page, not a media stream.
     // It is deliberately excluded unless the API exposes it in a typed source list.
+    add(payload?.player?.src, "Player direct source");
     add(payload?.player?.file, "Player file");
+    // The API exposes originalSrc as a JWPlayer iframe whose ?source= value
+    // is the real CDN media URL. Extract only that parameter, never the iframe.
+    const originalPlayer = this.normalizeVideoUrl(payload?.player?.originalSrc);
+    if (originalPlayer) {
+      try {
+        const embedded = new URL(originalPlayer).searchParams.get("source");
+        if (embedded) add(decodeURIComponent(embedded), "Embedded direct source");
+      } catch { /* malformed player URL is ignored */ }
+    }
     add(payload?.src, "Direct source");
     add(payload?.file, "Direct file");
     add(payload?.url, "Direct URL");

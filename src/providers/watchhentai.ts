@@ -318,9 +318,16 @@ export class WatchHentai {
     }
     const meta = Object.keys(data || {}).length ? data : download;
     const player = meta.player || {};
+    const slugSeriesFallback = safe.replace(/-episode-\\d+(?:-id-\\d+)?$/i, "").replace(/-/g, " ").replace(/\\b\\w/g, letter => letter.toUpperCase());
+    const suppliedSeriesTitle = String(meta.seriesTitle || "").trim();
+    const suppliedTitle = String(meta.title || "").trim();
+    const looksLikeSlug = (value: string) => value.toLowerCase() === safe.toLowerCase() || /-episode-\\d+(?:-id-\\d+)?$/i.test(value);
+    const seriesTitle = suppliedSeriesTitle && !looksLikeSlug(suppliedSeriesTitle)
+      ? suppliedSeriesTitle
+      : suppliedTitle && !looksLikeSlug(suppliedTitle) ? suppliedTitle : slugSeriesFallback;
     return {
-      title:String(meta.title || safe),
-      seriesTitle:String(meta.seriesTitle || meta.title || safe),
+      title:seriesTitle,
+      seriesTitle,
       episodeTitle:String(meta.episodeTitle || ""),
       url:String(meta.url || meta.watchUrl || ""),
       synopsis:String(meta.synopsis || meta.description || ""),

@@ -439,7 +439,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
           const progressChat = String(configuredLog?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || requestedBy);
           let progressMessage: any;
           try {
-            progressMessage = await bot!.api.sendMessage(progressChat, "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\\n<blockquote><b>Status:</b> Uploading\\n<code>[□□□□□□□□□□□□]</code> 0.00%</blockquote>\\n<blockquote><b>Size:</b> 0 B out of ~ " + formatBytes(fileInfo.size) + "\\n<b>Speed:</b> 0 B/s\\n<b>Time Took:</b> 0s\\n<b>Time Left:</b> calculating…</blockquote>\\n<b>File(s) Encoded:</b> 1 / 1", { parse_mode: "HTML" });
+            progressMessage = await bot!.api.sendMessage(progressChat, "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\n<blockquote><b>Status:</b> Uploading\n<code>[□□□□□□□□□□□□]</code> 0.00%</blockquote>\n<blockquote><b>Size:</b> 0 B out of ~ " + formatBytes(fileInfo.size) + "\n<b>Speed:</b> 0 B/s\n<b>Time Took:</b> 0s\n<b>Time Left:</b> calculating…</blockquote>\n<b>File(s) Encoded:</b> 1 / 1", { parse_mode: "HTML" });
           } catch (progressStartError) {
             console.warn("[worker] could not create upload progress message:", String(progressStartError));
           }
@@ -456,7 +456,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
             const speed = current / elapsed, eta = speed > 0 ? (total - current) / speed : 0;
             const filled = Math.min(12, Math.floor(percent / (100 / 12)));
             const bar = "●".repeat(filled) + "○".repeat(12 - filled);
-            const body = "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\\n<blockquote><b>Status:</b> Uploading\\n<code>[" + bar + "]</code> " + percent.toFixed(2) + "%</blockquote>\\n<blockquote><b>Size:</b> " + formatBytes(current) + " out of ~ " + formatBytes(total) + "\\n<b>Speed:</b> " + formatBytes(speed) + "/s\\n<b>Time Took:</b> " + formatElapsed(elapsed) + "\\n<b>Time Left:</b> " + formatElapsed(eta) + "</blockquote>\\n<b>File(s) Encoded:</b> 1 / 1";
+            const body = "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\n<blockquote><b>Status:</b> Uploading\n<code>[" + bar + "]</code> " + percent.toFixed(2) + "%</blockquote>\n<blockquote><b>Size:</b> " + formatBytes(current) + " out of ~ " + formatBytes(total) + "\n<b>Speed:</b> " + formatBytes(speed) + "/s\n<b>Time Took:</b> " + formatElapsed(elapsed) + "\n<b>Time Left:</b> " + formatElapsed(eta) + "</blockquote>\n<b>File(s) Encoded:</b> 1 / 1";
             editChain = editChain.then(() => bot!.api.editMessageText(progressMessage.chat.id, progressMessage.message_id, body, { parse_mode: "HTML" })).catch(error => {
               console.warn("[worker] upload progress edit failed (upload continues):", String(error));
             });
@@ -480,7 +480,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
             updateProgress(fileInfo.size, fileInfo.size);
             await editChain;
             if (progressMessage) {
-              const finalBody = "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\\n<blockquote><b>Status:</b> Uploaded\\n<code>[●●●●●●●●●●●●]</code> 100.00%</blockquote>\\n<blockquote><b>Size:</b> " + formatBytes(fileInfo.size) + " out of ~ " + formatBytes(fileInfo.size) + "\\n<b>Speed:</b> —\\n<b>Time Took:</b> " + formatElapsed((Date.now() - startedAt) / 1000) + "\\n<b>Time Left:</b> 0s</blockquote>\\n<b>File(s) Encoded:</b> 1 / 1";
+              const finalBody = "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\n<blockquote><b>Status:</b> Uploaded\n<code>[●●●●●●●●●●●●]</code> 100.00%</blockquote>\n<blockquote><b>Size:</b> " + formatBytes(fileInfo.size) + " out of ~ " + formatBytes(fileInfo.size) + "\n<b>Speed:</b> —\n<b>Time Took:</b> " + formatElapsed((Date.now() - startedAt) / 1000) + "\n<b>Time Left:</b> 0s</blockquote>\n<b>File(s) Encoded:</b> 1 / 1";
               await bot!.api.editMessageText(progressMessage.chat.id, progressMessage.message_id, finalBody, { parse_mode: "HTML" }).catch(() => undefined);
             }
             return sentMessage;
@@ -588,7 +588,7 @@ bot!.command("setlogchannel",async ctx=>{
   const channelId=String(ctx.match || "").trim().replace(/^<|>$/g,"");
   if(!channelId) {
     const current=await settings.findOne({key:"log_channel"});
-    return ctx.reply("Usage: /setlogchannel <@channelusername or -100...>\\nCurrent log channel: "+String(current?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || "not set"));
+    return ctx.reply("Usage: /setlogchannel <@channelusername or -100...>\nCurrent log channel: "+String(current?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || "not set"));
   }
   if(!/^(?:@?[A-Za-z0-9_]{5,}|-100\d+)$/.test(channelId)) return ctx.reply("Use a public channel @username or numeric -100... channel ID.");
   await settings.updateOne({key:"log_channel"},{$set:{key:"log_channel",value:channelId,updatedAt:new Date()}},{upsert:true});

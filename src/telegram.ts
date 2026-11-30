@@ -167,6 +167,10 @@ async function downloadConvert(source: MediaSource, referer: string) {
     if (!response.ok || !response.body) throw new Error("Video source HTTP " + response.status + " " + response.statusText);
     const contentType = (response.headers.get("content-type") || "").toLowerCase();
     const contentLength = Number(response.headers.get("content-length") || 0);
+    if (contentType.includes("text/html") || contentType.includes("application/xhtml")) {
+      await firstReader.cancel().catch(() => undefined);
+      throw new Error("Provider returned an HTML player page instead of a video stream; refusing to pass it to FFmpeg.");
+    }
     if (contentLength > maxBytes) throw new Error("Source exceeds TELEGRAM_MAX_VIDEO_BYTES: " + contentLength);
     const firstReader = response.body.getReader();
     const first = await firstReader.read();

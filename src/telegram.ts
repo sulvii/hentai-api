@@ -22,6 +22,7 @@ const admins = new Set((process.env.TELEGRAM_ADMIN_IDS || "").split(",").map(x =
 const telegramApiRoot = (process.env.TELEGRAM_API_ROOT || "https://api.telegram.org").replace(/\/+$/, "");
 const usesLocalBotApi = !telegramApiRoot.includes("api.telegram.org");
 const maxBytes = Number(process.env.TELEGRAM_MAX_VIDEO_BYTES || 1900 * 1024 * 1024);
+const cloudBotApiLimitBytes = Number(process.env.TELEGRAM_CLOUD_UPLOAD_LIMIT_BYTES || 48 * 1024 * 1024);
 const bot = token ? new Bot(token, { client: { apiRoot: telegramApiRoot } }) : undefined;
 console.log("[worker] Telegram Bot API endpoint", { apiRoot: telegramApiRoot, localBotApi: usesLocalBotApi, maxUploadBytes: maxBytes });
 if (!token) { console.error("[worker] startup blocked: missing TELEGRAM_BOT_TOKEN"); process.exit(1); }
@@ -34,6 +35,7 @@ const db = client.db();
 const mappings = db.collection<{ slug: string; channelId: string }>("telegram_channel_mappings");
 const jobs = db.collection("telegram_upload_jobs");
 const logs = db.collection("telegram_upload_logs");
+const settings = db.collection("telegram_bot_settings");
 const hanime = new Hanime();
 const haven = new HentaiHaven("https://hentaihaven.xxx");
 const watchHentai = new WatchHentai(process.env.WATCHHENTAI_API_BASE || "https://watchhentai-api.vercel.app/api");
@@ -44,6 +46,20 @@ const log = async (slug: string, event: string, details: Record<string, unknown>
   const entry = { slug, event, details, at: new Date() };
   console.log(JSON.stringify(entry));
   await logs.insertOne(entry);
+  try {
+    const configured = await settings.findOne({ key: "log_channel" });
+    const logChannel = String(configured?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || "").trim();
+    if (logChannel && bot) {
+      const detailText = Object.entries(details).map(([k,v]) => k + ": " + String(v)).join("\n").slice(0, 1800);
+      const message = "<b>Uploader status</b>\n<b>Episode:</b> " + escapeHtml(slug) +
+        "\n<b>Event:</b> " + escapeHtml(event.replace(/_/g, " ")) +
+        (detailText ? "\n<pre>" + escapeHtml(detailText) + "</pre>" : "") +
+        "\n<code>" + new Date().toISOString() + "</code>";
+      await bot.api.sendMessage(logChannel, message, { parse_mode: "HTML", link_preview_options: { is_disabled: true } });
+    }
+  } catch (error) {
+    console.warn("[worker] log-channel notification failed (database log retained):", String(error));
+  }
 };
 const isAdmin = (ctx: any) => admins.has(String(ctx.from?.id ?? ""));
 async function retry<T>(label: string, task: () => Promise<T>): Promise<T> {
@@ -132,6 +148,55 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
     return { title: String(info.title || decoded), referer: "https://hentaihaven.xxx/", sources };
   }
   throw new Error("Provider key required. Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
+}
+async function probeDurationSeconds(file: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    if (!ffmpegPath) return reject(new Error("FFmpeg binary unavailable"));
+    const child = spawn(ffmpegPath, ["-hide_banner", "-i", file], { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-12000); });
+    child.on("error", reject);
+    child.on("close", () => {
+      const match = stderr.match(/Duration:\\s*(\\d{2}):(\\d{2}):(\\d{2}(?:\\.\\d+)?)/);
+      if (!match) return reject(new Error("Could not determine video duration for size-targeted compression."));
+      resolve(Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]));
+    });
+  });
+}
+async function compressForTelegram(input: string, targetBytes = cloudBotApiLimitBytes): Promise<{file:string;size:number}> {
+  if (!ffmpegPath) throw new Error("FFmpeg is required to compress this file below Telegram's upload limit.");
+  const duration = await probeDurationSeconds(input);
+  if (!Number.isFinite(duration) || duration <= 0) throw new Error("Invalid video duration; cannot safely size compression.");
+  const dir = await mkdtemp(join(tmpdir(), "hanimenew-compressed-"));
+  const output = join(dir, "episode-compressed.mp4");
+  const totalBitrate = Math.floor((targetBytes * 8 / duration) * 0.90);
+  const audioBitrate = Math.min(96000, Math.max(48000, Math.floor(totalBitrate * 0.16)));
+  const videoBitrate = totalBitrate - audioBitrate;
+  if (videoBitrate < 100000) throw new Error("Episode is too long to fit Telegram's configured upload limit at an acceptable minimum bitrate.");
+  await log("compression", "telegram_size_limit_compression_started", { targetBytes, durationSeconds: Math.round(duration), videoBitrate, audioBitrate });
+  try {
+    await runFfmpeg([
+      "-hide_banner","-nostdin","-y","-loglevel","warning","-i",input,
+      "-map","0:v:0","-map","0:a:0?",
+      "-vf","scale='min(854,iw)':-2",
+      "-c:v","libx264","-preset","veryfast","-b:v",String(videoBitrate),
+      "-maxrate",String(videoBitrate)," -bufsize",String(videoBitrate * 2),
+      "-c:a","aac","-b:a",String(audioBitrate),
+      "-movflags","+faststart","-fs",String(targetBytes - 512 * 1024),output
+    ].filter(arg => arg !== " "));
+    const info = await stat(output);
+    if (info.size < 1024 * 1024 || info.size > targetBytes) throw new Error("Compressed result did not fit the Telegram upload limit (" + info.size + " bytes).");
+    const handle = await open(output,"r");
+    const header = Buffer.alloc(16);
+    await handle.read(header,0,16,0);
+    await handle.close();
+    if (header.toString("ascii",4,8) !== "ftyp") throw new Error("Compressed output is not a valid MP4.");
+    await log("compression", "telegram_size_limit_compression_completed", { bytes:info.size, targetBytes });
+    return { file:output, size:info.size };
+  } catch (error) {
+    await rm(dir,{recursive:true,force:true});
+    throw error;
+  }
 }
 function runFfmpeg(args: string[], timeoutMs = 45 * 60 * 1000): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -281,11 +346,27 @@ async function uploadEpisode(key: string, requestedBy: number) {
           // Keep the mapped destination unless it is unavailable; poster is optional.
         }
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional priority sticker failed:", String(e)); } }
-        const sendVideoTo = async (chatId: string) => retry("Telegram sendVideo", async () => {
-          await bot!.api.sendVideo(chatId,new InputFile(video.file),{ caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n"), parse_mode:"HTML", supports_streaming:true });
+        let uploadFile = video.file;
+        let uploadBytes = video.size;
+        const sendVideoTo = async (chatId: string, file: string) => retry("Telegram sendVideo", async () => {
+          await bot!.api.sendVideo(chatId,new InputFile(file),{ caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n"), parse_mode:"HTML", supports_streaming:true });
         });
+        const sendWithCompressionFallback = async (chatId: string) => {
+          try { await sendVideoTo(chatId, uploadFile); }
+          catch (error) {
+            const detail = error as any;
+            const message = error instanceof Error ? error.message : String(error);
+            const tooLarge = Number(detail?.error_code || detail?.errorCode) === 413 || /HTTP 413|413:|Request Entity Too Large|file is too big/i.test(message);
+            if (!tooLarge || uploadFile !== video.file) throw error;
+            await log(key,"telegram_upload_rejected_too_large_compressing",{ originalBytes:uploadBytes, targetBytes:cloudBotApiLimitBytes });
+            const compressed = await compressForTelegram(video.file);
+            uploadFile = compressed.file;
+            uploadBytes = compressed.size;
+            await sendVideoTo(chatId, uploadFile);
+          }
+        };
         try {
-          await sendVideoTo(destination);
+          await sendWithCompressionFallback(destination);
         } catch (sendError) {
           if (!mainChannel || destination === mainChannel) throw sendError;
           console.warn("[worker] mapped channel upload failed; falling back to MAIN_CHANNEL:", String(sendError));
@@ -295,14 +376,14 @@ async function uploadEpisode(key: string, requestedBy: number) {
             await bot!.api.sendPhoto(destination, metadata.poster, { caption: infoCaption, parse_mode:"HTML" });
           }
           if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] fallback priority sticker failed:", String(e)); } }
-          await sendVideoTo(destination);
+          await sendWithCompressionFallback(destination);
         }
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional post-upload sticker failed:", String(e)); } }
         await jobs.updateOne({ slug:key },{ $set:{ status:"completed",completedAt:new Date(),sizeBytes:video.size,title:resolved.title,provider:key.split(":")[0] } });
-        await log(key,"telegram_upload_completed",{ channelId:destination,bytes:video.size });
+        await log(key,"telegram_upload_completed",{ channelId:destination,bytes:uploadBytes,compressed:uploadFile !== video.file });
         sent = true; break;
       } catch (error) { last = error; await log(key,"source_attempt_failed",{ source:source.label,message:String(error) }); }
-      finally { if (temp) { await rm(temp,{recursive:true,force:true}); temp=undefined; } }
+      finally { if (temp) { await rm(temp,{recursive:true,force:true}); temp=undefined; } if (uploadFile !== video.file) { await rm(join(tmpdir(), "hanimenew-compressed-placeholder"),{force:true}).catch(()=>undefined); } }
     }
     if (!sent) throw last || new Error("All provider video sources failed.");
   } catch (error) {
@@ -334,7 +415,7 @@ bot!.command("whseries",async ctx=>{
     else await ctx.reply(caption,{parse_mode:"HTML"});
   } catch(error) { return ctx.reply("WatchHentai series lookup failed: "+String(error).slice(0,500)); }
 });
-bot!.command("start",ctx=>ctx.reply("Uploader ready. Providers: WatchHentai, Hanime and HentaiHaven. Commands: /whsearch, /map, /test, /status."));
+bot!.command("start",ctx=>ctx.reply("Uploader ready. Providers: WatchHentai, Hanime and HentaiHaven. Commands: /whsearch, /map, /test, /setlogchannel, /status."));
 bot!.command("map",async ctx=>{
   if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
   const parts=ctx.match.trim().split(/\s+/);
@@ -352,6 +433,23 @@ bot!.command("test",async ctx=>{
   await ctx.reply("Resolving provider source, downloading the video, checking its format, and uploading…");
   try { await uploadEpisode(key,ctx.from.id); await ctx.reply("Upload completed successfully."); }
   catch(error) { await ctx.reply("Upload failed: "+String(error).slice(0,700)); }
+});
+bot!.command("setlogchannel",async ctx=>{
+  if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
+  const channelId=ctx.match.trim();
+  if(!channelId) {
+    const current=await settings.findOne({key:"log_channel"});
+    return ctx.reply("Usage: /setlogchannel <@channelusername or -100...>\\nCurrent log channel: "+String(current?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || "not set"));
+  }
+  if(!/^@?[A-Za-z0-9_]{5,}|^-100\\d+$/.test(channelId)) return ctx.reply("Use a public channel @username or numeric -100... channel ID.");
+  await settings.updateOne({key:"log_channel"},{$set:{key:"log_channel",value:channelId,updatedAt:new Date()}},{upsert:true});
+  try {
+    await bot!.api.sendMessage(channelId,"<b>Uploader log channel connected.</b> Episode status updates will appear here.",{parse_mode:"HTML"});
+    await log("settings","log_channel_configured",{channelId});
+    return ctx.reply("Log channel saved and test message sent.");
+  } catch(error) {
+    return ctx.reply("Saved the channel, but Telegram could not send a test message. Add the bot as an admin with permission to post. Error: "+String(error).slice(0,300));
+  }
 });
 bot!.command("status",async ctx=>{
   if(!isAdmin(ctx)) return ctx.reply("Not authorized.");

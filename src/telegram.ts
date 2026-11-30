@@ -160,15 +160,16 @@ function escapeHtml(value: string): string { return value.replace(/&/g,"&amp;").
 async function uploadEpisode(key: string, requestedBy: number) {
   currentMetadata = undefined;
   const mapping = await mappings.findOne({ slug:key });
-  if (!mapping) throw new Error("No destination mapped. Use /map <provider-key> <channel-id>.");
+  const requestedDestination = mapping?.channelId || mainChannel;
+  if (!requestedDestination) throw new Error("No destination mapping exists and MAIN_CHANNEL is not configured.");
   const prior = await jobs.findOne({ slug:key });
   if (prior?.status === "completed") throw new Error("Already uploaded; duplicate prevented.");
   if (prior?.status === "processing") throw new Error("This episode is already being processed.");
   if (prior) {
-    const claim = await jobs.updateOne({ _id:prior._id, status:"failed" }, { $set:{ status:"processing", channelId:mapping.channelId, requestedBy, updatedAt:new Date() } });
+    const claim = await jobs.updateOne({ _id:prior._id, status:"failed" }, { $set:{ status:"processing", channelId:requestedDestination, requestedBy, updatedAt:new Date() } });
     if (claim.modifiedCount !== 1) throw new Error("This episode is already being processed.");
   } else {
-    try { await jobs.insertOne({ slug:key, status:"processing", channelId:mapping.channelId, requestedBy, createdAt:new Date(), updatedAt:new Date() }); }
+    try { await jobs.insertOne({ slug:key, status:"processing", channelId:requestedDestination, requestedBy, createdAt:new Date(), updatedAt:new Date() }); }
     catch (e:any) { if (e?.code === 11000) throw new Error("This episode is already being processed."); throw e; }
   }
   let temp: string | undefined;
@@ -181,7 +182,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
         const video = await retry("FFmpeg download/convert", () => downloadConvert(source,resolved.referer));
         temp = video.dir;
         await log(key,"video_converted_and_verified",{ bytes:video.size, source:source.label });
-        let destination = mapping.channelId;
+        let destination = requestedDestination;
         const metadata = currentMetadata;
         const stickerId = process.env.PRIORITY_STICKER_ID || process.env.STICKER_ID || "";
         const infoCaption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.synopsis ? `<blockquote>${escapeHtml(metadata.synopsis).slice(0,1800)}</blockquote>` : "", metadata?.genres?.length ? `<b>Genres:</b> ${escapeHtml(metadata.genres.join(", "))}` : "", metadata?.sourceUrl ? `<a href="${metadata.sourceUrl}">Source</a>` : ""].filter(Boolean).join("\n\n").slice(0,1024);
@@ -216,7 +217,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
         }
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional post-upload sticker failed:", String(e)); } }
         await jobs.updateOne({ slug:key },{ $set:{ status:"completed",completedAt:new Date(),sizeBytes:video.size,title:resolved.title,provider:key.split(":")[0] } });
-        await log(key,"telegram_upload_completed",{ channelId:mapping.channelId,bytes:video.size });
+        await log(key,"telegram_upload_completed",{ channelId:destination,bytes:video.size });
         sent = true; break;
       } catch (error) { last = error; await log(key,"source_attempt_failed",{ source:source.label,message:String(error) }); }
       finally { if (temp) { await rm(temp,{recursive:true,force:true}); temp=undefined; } }

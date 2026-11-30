@@ -172,7 +172,9 @@ async function downloadConvert(source: MediaSource, referer: string) {
     const first = await firstReader.read();
     if (first.done) throw new Error("Video source returned an empty response");
     const prefix = Buffer.from(first.value);
-    const isMp4 = contentType.includes("video/mp4") || (prefix.length >= 8 && prefix.toString("ascii",4,8) === "ftyp");
+    const finalUrl = response.url || source.url;
+    const disposition = response.headers.get("content-disposition") || "";
+    const isMp4 = contentType.includes("video/mp4") || /\\.mp4(?:$|[?#])/i.test(finalUrl) || /filename[^;]*\\.mp4/i.test(disposition) || (prefix.length >= 8 && prefix.toString("ascii",4,8) === "ftyp");
     if (isMp4) {
       const nodeStream = Readable.from((async function* () {
         yield prefix;
@@ -314,7 +316,7 @@ bot!.command("test",async ctx=>{
   if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
   const key=ctx.match.trim();
   if(!key||/\s/.test(key)) return ctx.reply("Usage: /test <watchhentai:episode-slug OR hanime:slug OR hh:episode-id>");
-  await ctx.reply("Resolving provider source, downloading with FFmpeg, converting/remuxing to MP4, validating, then uploading…");
+  await ctx.reply("Resolving provider source, downloading the video, checking its format, and uploading…");
   try { await uploadEpisode(key,ctx.from.id); await ctx.reply("Upload completed successfully."); }
   catch(error) { await ctx.reply("Upload failed: "+String(error).slice(0,700)); }
 });

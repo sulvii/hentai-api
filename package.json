@@ -10,7 +10,8 @@
     "start": "tsx src/index.ts",
     "dev": "tsx watch src/index.ts",
     "bot": "tsx src/worker-bootstrap.ts",
-    "bot:dev": "tsx watch src/telegram.ts"
+    "bot:dev": "tsx watch src/telegram.ts",
+    "session:generate": "tsx scripts/generate-user-session.ts"
   },
   "peerDependencies": {},
   "dependencies": {

@@ -12,6 +12,7 @@ import ffmpegPath from "ffmpeg-static";
 import Hanime from "./providers/hanime";
 import { HentaiHaven } from "./providers/hentai-haven";
 import { WatchHentai } from "./providers/watchhentai";
+import { sendLargeVideoWithUserSession } from "./mtproto-uploader";
 
 console.log("[worker] boot", { node: process.version, platform: process.platform });
 process.on("uncaughtException", error => { console.error("[worker] uncaught exception:", error); process.exit(1); });
@@ -461,12 +462,21 @@ async function uploadEpisode(key: string, requestedBy: number) {
             });
           };
           try {
-            const sentMessage = await bot!.api.sendVideo(chatId, new InputFile(uploadStreamWithProgress(file, fileInfo.size, updateProgress), basename(file)), {
-              caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\\n"),
-              parse_mode: "HTML",
-              supports_streaming: true,
-              ...(hasVideoThumbnail ? { thumbnail: new InputFile(thumbnailPath) } : {}),
-            });
+            const caption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n");
+            let sentMessage: any;
+            if (fileInfo.size > cloudBotApiLimitBytes && (process.env.TELEGRAM_USER_SESSION || "").trim()) {
+              // Large files use the separate admin account over MTProto; preserve the original HD file.
+              sentMessage = await sendLargeVideoWithUserSession({
+                chatId, file, caption,
+                thumbnail: hasVideoThumbnail ? thumbnailPath : undefined,
+                onProgress: updateProgress,
+              });
+            } else {
+              sentMessage = await bot!.api.sendVideo(chatId, new InputFile(uploadStreamWithProgress(file, fileInfo.size, updateProgress), basename(file)), {
+                caption, parse_mode: "HTML", supports_streaming: true,
+                ...(hasVideoThumbnail ? { thumbnail: new InputFile(thumbnailPath) } : {}),
+              });
+            }
             updateProgress(fileInfo.size, fileInfo.size);
             await editChain;
             if (progressMessage) {

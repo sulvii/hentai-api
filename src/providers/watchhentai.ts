@@ -67,48 +67,54 @@ export class WatchHentai {
   }
   private collectVideoSources(payload: any): Array<{src:string;type?:string;label:string}> {
     const found: Array<{src:string;type?:string;label:string}> = [];
-    const add = (entry:any, fallbackLabel="Download") => {
-      const raw = typeof entry === "string" ? entry : entry?.src || entry?.url || entry?.file || entry?.href || entry?.link;
+    const seen = new Set<string>();
+    const add = (candidate: unknown, label="Download", mime="") => {
+      if (typeof candidate !== "string" || !candidate.trim()) return;
+      let raw = candidate.trim().replace(/&amp;/g, "&");
+      // Some player APIs double-encode their CDN URL. Decode conservatively.
+      for (let i=0; i<3; i++) {
+        try {
+          const decoded = decodeURIComponent(raw);
+          if (decoded === raw) break;
+          raw = decoded;
+        } catch { break; }
+      }
       const src = this.normalizeVideoUrl(raw);
-      if (!src) return;
+      if (!src || seen.has(src)) return;
       const url = new URL(src);
-      const type = String(typeof entry === "object" ? entry.type || entry.mimeType || "" : "").toLowerCase();
       const path = url.pathname.toLowerCase();
-      // Never mistake an embedded player/web page for a downloadable video.
-      // Accept only explicit video MIME types or recognizable media-file paths.
       const mediaPath = /\.(mp4|m3u8|mpd|webm|mkv|mov|ts)$/i.test(path);
+      const type = String(mime || "").toLowerCase();
       const videoMime = type.startsWith("video/") || type.includes("mpegurl") || type.includes("dash+xml");
+      // The WatchHentai API's source= query parameter is itself a direct media URL.
       if (!mediaPath && !videoMime) return;
-      found.push({
-        src,
-        type: type || (path.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp4"),
-        label: String(typeof entry === "object" ? entry.label || entry.quality || entry.resolution || entry.host || fallbackLabel : fallbackLabel)
-      });
+      seen.add(src);
+      found.push({src, type:type || (path.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp4"), label});
     };
-    const containers = [
-      payload?.player?.sources, payload?.sources, payload?.downloads,
-      payload?.download?.sources, payload?.player?.files, payload?.files
-    ];
-    for (const list of containers) if (Array.isArray(list)) for (const entry of list) add(entry);
-    // player.src is frequently an iframe/player HTML page, not a media stream.
-    // It is deliberately excluded unless the API exposes it in a typed source list.
-    add(payload?.player?.src, "Player direct source");
-    add(payload?.player?.file, "Player file");
-    // The API exposes originalSrc as a JWPlayer iframe whose ?source= value
-    // is the real CDN media URL. Extract only that parameter, never the iframe.
-    const originalPlayer = this.normalizeVideoUrl(payload?.player?.originalSrc);
-    if (originalPlayer) {
-      try {
-        const embedded = new URL(originalPlayer).searchParams.get("source");
-        if (embedded) add(decodeURIComponent(embedded), "Embedded direct source");
-      } catch { /* malformed player URL is ignored */ }
-    }
-    add(payload?.src, "Direct source");
-    add(payload?.file, "Direct file");
-    add(payload?.url, "Direct URL");
-    const unique = new Map<string,{src:string;type?:string;label:string}>();
-    for (const source of found) unique.set(source.src,source);
-    return [...unique.values()];
+    const scan = (value:any, key="", depth=0) => {
+      if (depth>7 || value==null) return;
+      if (typeof value === "string") {
+        const k=key.toLowerCase();
+        if (["src","file","url","href","link","downloadurl","originalsrc","alternatesrc"].includes(k)) {
+          add(value, key || "Video source");
+          // A JWPlayer iframe is not the media. Extract its embedded source URL.
+          let candidate=value.replace(/&amp;/g,"&");
+          for(let i=0;i<3;i++){try{const d=decodeURIComponent(candidate);if(d===candidate)break;candidate=d;}catch{break;}}
+          try {
+            const embedded=new URL(candidate).searchParams.get("source");
+            if(embedded) add(embedded,"Embedded CDN source","video/mp4");
+          } catch {
+            const match=candidate.match(/[?&]source=([^&]+)/i);
+            if(match) add(match[1],"Embedded CDN source","video/mp4");
+          }
+        }
+        return;
+      }
+      if(Array.isArray(value)){ for(const item of value) scan(item,key,depth+1); return; }
+      if(typeof value==="object") for(const [childKey,child] of Object.entries(value)) scan(child,childKey,depth+1);
+    };
+    scan(payload);
+    return found;
   }
   public async watch(slug: string): Promise<WatchHentaiWatch> {
     const safe = safeSlug(slug);

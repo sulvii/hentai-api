@@ -24,7 +24,8 @@
     "grammy": "^1.35.0",
     "ffmpeg-static": "^5.2.0",
     "@types/node": "^22.10.2",
-    "rss-parser": "^3.13.0"
+    "rss-parser": "^3.13.0",
+    "teleproto": "^1.234.0"
   },
   "engines": {
     "node": "22.x"

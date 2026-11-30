@@ -22,11 +22,32 @@ export async function getUserUploader(): Promise<TelegramClient> {
       const telegramSession = new StringSession(session);
       await telegramSession.load();
 
-      // Do not pin Telegram DCs to hard-coded IP addresses. Telegram rotates
-      // DC endpoints; a stale/wrong IPv4 address can answer with transport 404
-      // (auth key not found) even though the session itself is valid. Let
-      // Teleproto use Telegram's current DC configuration and IPv4 address
-      // rotation. IPv6 remains disabled for Heroku's IPv4-only network.
+      // A saved StringSession contains its own DC endpoint. Teleproto therefore
+      // follows that saved address even when useIPV6=false. Heroku cannot route
+      // this app's IPv6 DC endpoint, so normalize the saved endpoint to Telegram's
+      // current production IPv4 bootstrap address for the SAME DC. setDC changes
+      // only the address/port/DC metadata; it does not discard the saved auth key.
+      // After connecting, Teleproto can refresh/rotate endpoints from help.getConfig.
+      const ipv4SeedByDc: Record<number, string> = {
+        1: "149.154.175.50",
+        2: "149.154.167.50",
+        3: "149.154.175.100",
+        4: "149.154.167.91",
+        5: "149.154.171.5",
+      };
+      const dcId = telegramSession.dcId;
+      const ipv4Seed = ipv4SeedByDc[dcId];
+      if (!ipv4Seed) {
+        throw new Error("Unsupported Telegram production data-centre ID in session: " + dcId);
+      }
+      const savedAddress = telegramSession.serverAddress;
+      telegramSession.setDC(dcId, ipv4Seed, 443);
+      console.log("[mtproto] normalized saved Telegram DC endpoint", {
+        dcId,
+        from: savedAddress.includes(":") ? "IPv6" : "IPv4",
+        to: "IPv4 seed",
+      });
+
       const client = new TelegramClient(telegramSession, apiId, apiHash, {
         useIPV6: false,
         connectionRetries: 5,

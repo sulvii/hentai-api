@@ -181,7 +181,7 @@ async function downloadConvert(source: MediaSource, referer: string) {
     const prefix = Buffer.from(first.value);
     const finalUrl = response.url || source.url;
     const disposition = response.headers.get("content-disposition") || "";
-    const isMp4 = contentType.includes("video/mp4") || /\.mp4(?:$|[?#])/i.test(finalUrl) || /filename[^;]*\\.mp4/i.test(disposition) || (prefix.length >= 8 && prefix.toString("ascii",4,8) === "ftyp");
+    const isMp4 = contentType.includes("video/mp4") || /\.mp4(?:$|[?#])/i.test(finalUrl) || /filename[^;]*\.mp4/i.test(disposition) || (prefix.length >= 8 && prefix.toString("ascii",4,8) === "ftyp");
     if (isMp4) {
       const nodeStream = Readable.from((async function* () {
         yield prefix;

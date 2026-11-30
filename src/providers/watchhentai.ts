@@ -120,8 +120,15 @@ export class WatchHentai {
       for (const tag of tags) {
         const attrs = ["src","data-src","data-litespeed-src","data-lazy-src","data-url","data-iframe-src","data-player","href"];
         for (const attr of attrs) {
-          const re = new RegExp("(?:^|\\s)"+attr+"\\s*=\\s*([\"'])(.*?)\\1","i");
-          const m = tag.match(re);
+          // Parse HTML attributes without a quote-heavy dynamic string regex.
+          const attrPattern = /([^\\s=]+)\\s*=\\s*(?:"([^"]*)"|'([^']*)')/g;
+          let m: RegExpExecArray | null = null;
+          for (const candidate of tag.matchAll(attrPattern)) {
+            if (candidate[1].toLowerCase() === attr) {
+              m = [candidate[0], candidate[2] ?? candidate[3] ?? ""] as unknown as RegExpExecArray;
+              break;
+            }
+          }
           if (!m) continue;
           const value = this.decodeHtml(m[2]);
           let candidate = "";

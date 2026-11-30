@@ -180,7 +180,7 @@ async function compressForTelegram(input: string, targetBytes = cloudBotApiLimit
       "-map","0:v:0","-map","0:a:0?",
       "-vf","scale='min(854,iw)':-2",
       "-c:v","libx264","-preset","veryfast","-b:v",String(videoBitrate),
-      "-maxrate",String(videoBitrate)," -bufsize",String(videoBitrate * 2),
+      "-maxrate",String(videoBitrate),"-bufsize",String(videoBitrate * 2),
       "-c:a","aac","-b:a",String(audioBitrate),
       "-movflags","+faststart","-fs",String(targetBytes - 512 * 1024),output
     ].filter(arg => arg !== " "));
@@ -192,7 +192,7 @@ async function compressForTelegram(input: string, targetBytes = cloudBotApiLimit
     await handle.close();
     if (header.toString("ascii",4,8) !== "ftyp") throw new Error("Compressed output is not a valid MP4.");
     await log("compression", "telegram_size_limit_compression_completed", { bytes:info.size, targetBytes });
-    return { file:output, size:info.size };
+    return { file:output, size:info.size, dir };
   } catch (error) {
     await rm(dir,{recursive:true,force:true});
     throw error;
@@ -348,6 +348,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional priority sticker failed:", String(e)); } }
         let uploadFile = video.file;
         let uploadBytes = video.size;
+        let compressedDir: string | undefined;
         const sendVideoTo = async (chatId: string, file: string) => retry("Telegram sendVideo", async () => {
           await bot!.api.sendVideo(chatId,new InputFile(file),{ caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n"), parse_mode:"HTML", supports_streaming:true });
         });
@@ -362,10 +363,12 @@ async function uploadEpisode(key: string, requestedBy: number) {
             const compressed = await compressForTelegram(video.file);
             uploadFile = compressed.file;
             uploadBytes = compressed.size;
+            compressedDir = compressed.dir;
             await sendVideoTo(chatId, uploadFile);
           }
         };
         try {
+          await log(key,"telegram_upload_started",{ channelId:destination, bytes:uploadBytes, compressed:uploadFile !== video.file });
           await sendWithCompressionFallback(destination);
         } catch (sendError) {
           if (!mainChannel || destination === mainChannel) throw sendError;
@@ -383,7 +386,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
         await log(key,"telegram_upload_completed",{ channelId:destination,bytes:uploadBytes,compressed:uploadFile !== video.file });
         sent = true; break;
       } catch (error) { last = error; await log(key,"source_attempt_failed",{ source:source.label,message:String(error) }); }
-      finally { if (temp) { await rm(temp,{recursive:true,force:true}); temp=undefined; } if (uploadFile !== video.file) { await rm(join(tmpdir(), "hanimenew-compressed-placeholder"),{force:true}).catch(()=>undefined); } }
+      finally { if (temp) { await rm(temp,{recursive:true,force:true}); temp=undefined; } if (compressedDir) { await rm(compressedDir,{recursive:true,force:true}); compressedDir=undefined; } }
     }
     if (!sent) throw last || new Error("All provider video sources failed.");
   } catch (error) {

@@ -1,11 +1,11 @@
 import { Bot, InputFile } from "grammy";
 import { MongoClient } from "mongodb";
 import { mkdtemp, rm, stat, open } from "node:fs/promises";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { rename } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import ffmpegPath from "ffmpeg-static";
@@ -45,6 +45,28 @@ const watchHentai = new WatchHentai(process.env.WATCHHENTAI_API_BASE || "https:/
 const mainChannel = process.env.MAIN_CHANNEL || "";
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let amount = value, unit = 0;
+  while (amount >= 1024 && unit < units.length - 1) { amount /= 1024; unit++; }
+  return amount.toFixed(unit >= 2 ? 2 : 1) + " " + units[unit];
+}
+function formatElapsed(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(safe / 3600), minutes = Math.floor((safe % 3600) / 60), secs = safe % 60;
+  return hours ? hours + "h, " + minutes + "m, " + secs + "s" : minutes ? minutes + "m, " + secs + "s" : secs + "s";
+}
+async function* uploadStreamWithProgress(file: string, total: number, onProgress: (current: number, total: number) => void): AsyncGenerator<Buffer> {
+  let current = 0;
+  for await (const chunk of createReadStream(file)) {
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as any);
+    current += data.length;
+    onProgress(current, total);
+    yield data;
+  }
+}
+
 const log = async (slug: string, event: string, details: Record<string, unknown> = {}) => {
   const entry = { slug, event, details, at: new Date() };
   console.log(JSON.stringify(entry));
@@ -395,7 +417,50 @@ async function uploadEpisode(key: string, requestedBy: number) {
         let uploadFile = video.file;
         let uploadBytes = video.size;
         const sendVideoTo = async (chatId: string, file: string) => retry("Telegram sendVideo", async () => {
-          await bot!.api.sendVideo(chatId,new InputFile(file),{ caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n"), parse_mode:"HTML", supports_streaming:true });
+          const fileInfo = await stat(file);
+          const configuredLog = await settings.findOne({ key: "log_channel" }).catch(() => null);
+          const progressChat = String(configuredLog?.value || process.env.LOG_CHANNEL_ID || process.env.LOG_CHANNEL || requestedBy);
+          let progressMessage: any;
+          try {
+            progressMessage = await bot!.api.sendMessage(progressChat, "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\\n<blockquote><b>Status:</b> Uploading\\n<code>[□□□□□□□□□□□□]</code> 0.00%</blockquote>\\n<blockquote><b>Size:</b> 0 B out of ~ " + formatBytes(fileInfo.size) + "\\n<b>Speed:</b> 0 B/s\\n<b>Time Took:</b> 0s\\n<b>Time Left:</b> calculating…</blockquote>\\n<b>File(s) Encoded:</b> 1 / 1", { parse_mode: "HTML" });
+          } catch (progressStartError) {
+            console.warn("[worker] could not create upload progress message:", String(progressStartError));
+          }
+          const startedAt = Date.now();
+          let lastEditAt = 0;
+          let editChain = Promise.resolve();
+          const updateProgress = (current: number, total: number) => {
+            if (!progressMessage) return;
+            const now = Date.now();
+            if (current < total && now - lastEditAt < 3000) return;
+            lastEditAt = now;
+            const elapsed = Math.max(0.001, (now - startedAt) / 1000);
+            const percent = Math.min(100, current / Math.max(1, total) * 100);
+            const speed = current / elapsed, eta = speed > 0 ? (total - current) / speed : 0;
+            const filled = Math.min(12, Math.floor(percent / (100 / 12)));
+            const bar = "●".repeat(filled) + "○".repeat(12 - filled);
+            const body = "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\\n<blockquote><b>Status:</b> Uploading\\n<code>[" + bar + "]</code> " + percent.toFixed(2) + "%</blockquote>\\n<blockquote><b>Size:</b> " + formatBytes(current) + " out of ~ " + formatBytes(total) + "\\n<b>Speed:</b> " + formatBytes(speed) + "/s\\n<b>Time Took:</b> " + formatElapsed(elapsed) + "\\n<b>Time Left:</b> " + formatElapsed(eta) + "</blockquote>\\n<b>File(s) Encoded:</b> 1 / 1";
+            editChain = editChain.then(() => bot!.api.editMessageText(progressMessage.chat.id, progressMessage.message_id, body, { parse_mode: "HTML" })).catch(error => {
+              console.warn("[worker] upload progress edit failed (upload continues):", String(error));
+            });
+          };
+          try {
+            const sentMessage = await bot!.api.sendVideo(chatId, new InputFile(uploadStreamWithProgress(file, fileInfo.size, updateProgress), basename(file)), {
+              caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\\n"),
+              parse_mode: "HTML",
+              supports_streaming: true,
+            });
+            updateProgress(fileInfo.size, fileInfo.size);
+            await editChain;
+            if (progressMessage) {
+              const finalBody = "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\\n<blockquote><b>Status:</b> Uploaded\\n<code>[●●●●●●●●●●●●]</code> 100.00%</blockquote>\\n<blockquote><b>Size:</b> " + formatBytes(fileInfo.size) + " out of ~ " + formatBytes(fileInfo.size) + "\\n<b>Speed:</b> —\\n<b>Time Took:</b> " + formatElapsed((Date.now() - startedAt) / 1000) + "\\n<b>Time Left:</b> 0s</blockquote>\\n<b>File(s) Encoded:</b> 1 / 1";
+              await bot!.api.editMessageText(progressMessage.chat.id, progressMessage.message_id, finalBody, { parse_mode: "HTML" }).catch(() => undefined);
+            }
+            return sentMessage;
+          } catch (uploadError) {
+            await editChain;
+            throw uploadError;
+          }
         });
         // Self-hosted Bot API: keep 200–500 MiB episodes untouched; shrink only >500 MiB to ~425 MiB.
         if (usesLocalBotApi && uploadBytes > largeEpisodeThresholdBytes) {

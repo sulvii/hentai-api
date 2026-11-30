@@ -19,9 +19,35 @@ export async function getUserUploader(): Promise<TelegramClient> {
   if (!clientPromise) {
     clientPromise = (async () => {
       const { apiId, apiHash, session } = getConfig();
-      const client = new TelegramClient(new StringSession(session), apiId, apiHash, {
-        connectionRetries: 5,
-        autoReconnect: true,
+      const telegramSession = new StringSession(session);
+      await telegramSession.load();
+
+      // Some browser-generated StringSessions retain Telegram's IPv6 DC
+      // address. Heroku dynos in this app cannot route that IPv6 path
+      // (ENETUNREACH). Preserve the account's DC/auth key, but pin its
+      // endpoint to the published IPv4 address for that same production DC.
+      const ipv4ByDc: Record<number, string> = {
+        1: "149.154.175.53",
+        2: "149.154.167.51",
+        3: "149.154.175.100",
+        4: "149.154.167.91",
+        5: "91.108.56.130",
+      };
+      const dcId = telegramSession.dcId;
+      const ipv4 = ipv4ByDc[dcId];
+      if (!ipv4) {
+        throw new Error("Unsupported Telegram data-centre ID in session: " + dcId);
+      }
+      if (telegramSession.serverAddress.includes(":")) {
+        telegramSession.setDC(dcId, ipv4, 443);
+        console.log("[mtproto] replaced unreachable IPv6 DC endpoint with IPv4", { dcId });
+      }
+
+      const client = new TelegramClient(telegramSession, apiId, apiHash, {
+        useIPV6: false,
+        connectionRetries: 1,
+        autoReconnect: false,
+        entityCache: { max: 256, ttl: 30 * 60 * 1000 },
       });
       await client.connect();
       if (!(await client.checkAuthorization())) {
@@ -29,7 +55,7 @@ export async function getUserUploader(): Promise<TelegramClient> {
         throw new Error("The Telegram user session is not authorized. Generate a fresh session for the separate upload account.");
       }
       // Populate peer cache for Bot-API-style channel IDs (-100...) from MongoDB.
-      await client.getDialogs({ limit: 500 });
+      await client.getDialogs({ limit: 100 });
       const me = await client.getMe();
       console.log("[mtproto] user-session uploader connected", { id: String((me as any)?.id || ""), username: (me as any)?.username || "no-username" });
       return client;

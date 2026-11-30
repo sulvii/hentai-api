@@ -156,7 +156,7 @@ export class WatchHentai {
         const urls = tag.match(/https?:[^"'\\s<>]+/gi) || [];
         for (const raw of urls) {
           const cleaned = this.decodeHtml(raw).replace(/[),;]+$/,"");
-          addMedia(cleaned,"Download button source","video/mp4");
+          addMedia(cleaned,"Download button source");
         }
       }
 

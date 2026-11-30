@@ -198,9 +198,22 @@ async function uploadEpisode(key: string, requestedBy: number) {
           // Keep the mapped destination unless it is unavailable; poster is optional.
         }
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional priority sticker failed:", String(e)); } }
-        await retry("Telegram sendVideo", async () => {
-          await bot!.api.sendVideo(destination,new InputFile(video.file),{ caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n"), parse_mode:"HTML", supports_streaming:true, ...(metadata?.thumbnail ? { thumbnail: metadata.thumbnail } : {}) });
+        const sendVideoTo = async (chatId: string) => retry("Telegram sendVideo", async () => {
+          await bot!.api.sendVideo(chatId,new InputFile(video.file),{ caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n"), parse_mode:"HTML", supports_streaming:true });
         });
+        try {
+          await sendVideoTo(destination);
+        } catch (sendError) {
+          if (!mainChannel || destination === mainChannel) throw sendError;
+          console.warn("[worker] mapped channel upload failed; falling back to MAIN_CHANNEL:", String(sendError));
+          destination = mainChannel;
+          // Re-send the info card to the fallback channel so the post sequence stays together.
+          if (metadata?.poster && /^https:\/\//i.test(metadata.poster)) {
+            await bot!.api.sendPhoto(destination, metadata.poster, { caption: infoCaption, parse_mode:"HTML" });
+          }
+          if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] fallback priority sticker failed:", String(e)); } }
+          await sendVideoTo(destination);
+        }
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional post-upload sticker failed:", String(e)); } }
         await jobs.updateOne({ slug:key },{ $set:{ status:"completed",completedAt:new Date(),sizeBytes:video.size,title:resolved.title,provider:key.split(":")[0] } });
         await log(key,"telegram_upload_completed",{ channelId:mapping.channelId,bytes:video.size });

@@ -2,6 +2,7 @@ import { TelegramClient } from "teleproto";
 import { StringSession } from "teleproto/sessions";
 
 let clientPromise: Promise<TelegramClient> | undefined;
+let uploadQueue: Promise<unknown> = Promise.resolve();
 
 function getConfig() {
   const apiId = Number(process.env.TELEGRAM_USER_API_ID || process.env.API_ID || "");
@@ -27,6 +28,8 @@ export async function getUserUploader(): Promise<TelegramClient> {
         await client.disconnect().catch(() => undefined);
         throw new Error("The Telegram user session is not authorized. Generate a fresh session for the separate upload account.");
       }
+      // Populate peer cache for Bot-API-style channel IDs (-100...) from MongoDB.
+      await client.getDialogs({ limit: 500 });
       const me = await client.getMe();
       console.log("[mtproto] user-session uploader connected", { id: String((me as any)?.id || ""), username: (me as any)?.username || "no-username" });
       return client;
@@ -45,14 +48,17 @@ export async function sendLargeVideoWithUserSession(args: {
   thumbnail?: string;
   onProgress: (current: number, total: number) => void;
 }) {
-  const client = await getUserUploader();
-  return client.sendFile(args.chatId, {
-    file: args.file,
-    caption: args.caption,
-    parseMode: "html",
-    supportsStreaming: true,
-    workers: 1,
-    ...(args.thumbnail ? { thumb: args.thumbnail } : {}),
-    progressCallback: (sent: number, total: number) => args.onProgress(Number(sent) || 0, Number(total) || 0),
+  const task = uploadQueue.then(async () => {
+    const client = await getUserUploader();
+    const entity = await client.getInputEntity(args.chatId);
+    return client.sendFile(entity, {
+      file: args.file, caption: args.caption, parseMode: "html",
+      supportsStreaming: true, workers: 1,
+      ...(args.thumbnail ? { thumb: args.thumbnail } : {}),
+      progressCallback: (sent: number, total: number) => args.onProgress(Number(sent) || 0, Number(total) || 0),
+    });
   });
+  // Keep one MTProto upload active at a time on small Heroku dynos.
+  uploadQueue = task.then(() => undefined, () => undefined);
+  return task;
 }

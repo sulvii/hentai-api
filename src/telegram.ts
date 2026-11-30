@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import ffmpegPath from "ffmpeg-static";
 import Hanime from "./providers/hanime";
 import { HentaiHaven } from "./providers/hentai-haven";
+import { WatchHentai } from "./providers/watchhentai";
 
 console.log("[worker] boot", { node: process.version, platform: process.platform });
 process.on("uncaughtException", error => { console.error("[worker] uncaught exception:", error); process.exit(1); });
@@ -29,6 +30,8 @@ const jobs = db.collection("telegram_upload_jobs");
 const logs = db.collection("telegram_upload_logs");
 const hanime = new Hanime();
 const haven = new HentaiHaven("https://hentaihaven.xxx");
+const watchHentai = new WatchHentai(process.env.WATCHHENTAI_API_BASE || "https://watchhentai-api.vercel.app/api");
+const mainChannel = process.env.MAIN_CHANNEL || "";
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const log = async (slug: string, event: string, details: Record<string, unknown> = {}) => {
@@ -57,7 +60,19 @@ function validateSource(raw: string): string {
   return u.toString();
 }
 type MediaSource = { url: string; headers?: Record<string,string>; label: string };
+type UploadMetadata = { title: string; synopsis?: string; poster?: string; thumbnail?: string; genres?: string[]; episodeTitle?: string; sourceUrl?: string };
+let currentMetadata: UploadMetadata | undefined;
 async function resolveSources(key: string): Promise<{ title: string; referer: string; sources: MediaSource[] }> {
+  if (key.startsWith("watchhentai:")) {
+    const slug = key.slice("watchhentai:".length);
+    if (!slug || !/^[a-zA-Z0-9-]+$/.test(slug)) throw new Error("Use watchhentai:<episode-slug>.");
+    const episode = await watchHentai.watch(slug);
+    const candidates = [...episode.sources].sort((a,b) => watchHentai.qualityScore(b.label)-watchHentai.qualityScore(a.label));
+    const sources = candidates.map(s => ({ url: validateSource(s.src), label: s.label || "WatchHentai source" }));
+    if (!sources.length) throw new Error("WatchHentai returned no direct MP4 sources for this episode.");
+    currentMetadata = { title: episode.seriesTitle || episode.title || slug, synopsis: episode.synopsis, poster: episode.seriesPoster || episode.thumbnail, thumbnail: episode.thumbnail || episode.playerThumbnail, genres: episode.genres, episodeTitle: episode.episodeTitle || "Episode", sourceUrl: episode.url };
+    return { title: currentMetadata.title, referer: "https://watchhentai.net/", sources };
+  }
   if (key.startsWith("hanime:")) {
     const slug = key.slice(7);
     if (!slug) throw new Error("Use hanime:<video-slug>");
@@ -101,7 +116,7 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
     if (!sources.length) throw new Error("HentaiHaven returned no downloadable video sources.");
     return { title: String(info.title || decoded), referer: "https://hentaihaven.xxx/", sources };
   }
-  throw new Error("Provider key required. Use hanime:<slug> or hh:<base64-episode-id>. HentaiOcean is removed.");
+  throw new Error("Provider key required. Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
 }
 function runFfmpeg(args: string[], timeoutMs = 45 * 60 * 1000): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -141,7 +156,9 @@ async function downloadConvert(source: MediaSource, referer: string) {
     throw error;
   }
 }
+function escapeHtml(value: string): string { return value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
 async function uploadEpisode(key: string, requestedBy: number) {
+  currentMetadata = undefined;
   const mapping = await mappings.findOne({ slug:key });
   if (!mapping) throw new Error("No destination mapped. Use /map <provider-key> <channel-id>.");
   const prior = await jobs.findOne({ slug:key });
@@ -164,9 +181,27 @@ async function uploadEpisode(key: string, requestedBy: number) {
         const video = await retry("FFmpeg download/convert", () => downloadConvert(source,resolved.referer));
         temp = video.dir;
         await log(key,"video_converted_and_verified",{ bytes:video.size, source:source.label });
+        let destination = mapping.channelId;
+        const metadata = currentMetadata;
+        const stickerId = process.env.PRIORITY_STICKER_ID || process.env.STICKER_ID || "";
+        const infoCaption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.synopsis ? `<blockquote>${escapeHtml(metadata.synopsis).slice(0,1800)}</blockquote>` : "", metadata?.genres?.length ? `<b>Genres:</b> ${escapeHtml(metadata.genres.join(", "))}` : "", metadata?.sourceUrl ? `<a href="${metadata.sourceUrl}">Source</a>` : ""].filter(Boolean).join("\n\n").slice(0,1024);
+        if (metadata?.poster && /^https:\/\//i.test(metadata.poster)) {
+          try {
+            await bot!.api.sendPhoto(destination, metadata.poster, { caption: infoCaption, parse_mode: "HTML" });
+          } catch (photoError) {
+            if (mainChannel && mainChannel !== destination) {
+              destination = mainChannel;
+              await bot!.api.sendPhoto(destination, metadata.poster, { caption: infoCaption, parse_mode: "HTML" });
+            } else throw photoError;
+          }
+        } else if (mainChannel && destination !== mainChannel) {
+          // Keep the mapped destination unless it is unavailable; poster is optional.
+        }
+        if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional priority sticker failed:", String(e)); } }
         await retry("Telegram sendVideo", async () => {
-          await bot!.api.sendVideo(mapping.channelId,new InputFile(video.file),{ caption:resolved.title.slice(0,900), supports_streaming:true });
+          await bot!.api.sendVideo(destination,new InputFile(video.file),{ caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n"), parse_mode:"HTML", supports_streaming:true, ...(metadata?.thumbnail ? { thumbnail: metadata.thumbnail } : {}) });
         });
+        if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional post-upload sticker failed:", String(e)); } }
         await jobs.updateOne({ slug:key },{ $set:{ status:"completed",completedAt:new Date(),sizeBytes:video.size,title:resolved.title,provider:key.split(":")[0] } });
         await log(key,"telegram_upload_completed",{ channelId:mapping.channelId,bytes:video.size });
         sent = true; break;
@@ -180,13 +215,36 @@ async function uploadEpisode(key: string, requestedBy: number) {
     throw error;
   }
 }
-bot!.command("start",ctx=>ctx.reply("Uploader ready. Providers: Hanime and HentaiHaven. HentaiOcean removed. Commands: /map, /test, /status."));
+bot!.command("whsearch",async ctx=>{
+  if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
+  const query=ctx.match.trim();
+  if(!query) return ctx.reply("Usage: /whsearch <series title>");
+  try {
+    const results=await watchHentai.search(query);
+    if(!results.length) return ctx.reply("No WatchHentai matches found.");
+    const lines=results.slice(0,8).map((item,i)=>`${i+1}. ${item.title}\nSlug: ${item.slug}\nEpisodes: ${item.episodeCount || "?"}`);
+    return ctx.reply(lines.join("\n\n")+ "\n\nOpen a series with /whseries <slug>.");
+  } catch(error) { return ctx.reply("WatchHentai search failed: "+String(error).slice(0,500)); }
+});
+bot!.command("whseries",async ctx=>{
+  if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
+  const slug=ctx.match.trim();
+  if(!slug || !/^[a-zA-Z0-9-]+$/.test(slug)) return ctx.reply("Usage: /whseries <series-slug>");
+  try {
+    const series=await watchHentai.series(slug);
+    const episodes=series.episodes.slice(0,30).map(ep=>`${ep.number}. ${ep.title}\n/test watchhentai:${ep.slug}`);
+    const caption=[`<b>${escapeHtml(series.title)}</b>`,series.synopsis ? escapeHtml(series.synopsis).slice(0,900):"",series.genres.length ? "Genres: "+escapeHtml(series.genres.join(", ")):"",`Episodes: ${series.episodes.length}`,...episodes].filter(Boolean).join("\n\n").slice(0,3900);
+    if(series.poster && /^https:\/\//i.test(series.poster)) await ctx.replyWithPhoto(series.poster,{caption,parse_mode:"HTML"});
+    else await ctx.reply(caption,{parse_mode:"HTML"});
+  } catch(error) { return ctx.reply("WatchHentai series lookup failed: "+String(error).slice(0,500)); }
+});
+bot!.command("start",ctx=>ctx.reply("Uploader ready. Providers: WatchHentai, Hanime and HentaiHaven. Commands: /whsearch, /map, /test, /status."));
 bot!.command("map",async ctx=>{
   if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
   const parts=ctx.match.trim().split(/\s+/);
-  if(parts.length!==2) return ctx.reply("Usage: /map <hanime:slug OR hh:base64-episode-id> <channel-id>");
+  if(parts.length!==2) return ctx.reply("Usage: /map <provider:episode-slug> <channel-id>");
   const [slug,channelId]=parts;
-  if(!slug.startsWith("hanime:")&&!slug.startsWith("hh:")) return ctx.reply("HentaiOcean is removed. Use hanime:<slug> or hh:<base64-episode-id>.");
+  if(!slug.startsWith("watchhentai:")&&!slug.startsWith("hanime:")&&!slug.startsWith("hh:")) return ctx.reply("Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
   await mappings.updateOne({slug},{ $set:{slug,channelId,updatedAt:new Date()} },{upsert:true});
   await log(slug,"destination_mapped",{channelId});
   return ctx.reply("Mapped "+slug+" to "+channelId);
@@ -194,7 +252,7 @@ bot!.command("map",async ctx=>{
 bot!.command("test",async ctx=>{
   if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
   const key=ctx.match.trim();
-  if(!key||/\s/.test(key)) return ctx.reply("Usage: /test <hanime:slug OR hh:base64-episode-id>");
+  if(!key||/\s/.test(key)) return ctx.reply("Usage: /test <watchhentai:episode-slug OR hanime:slug OR hh:episode-id>");
   await ctx.reply("Resolving provider source, downloading with FFmpeg, converting/remuxing to MP4, validating, then uploading…");
   try { await uploadEpisode(key,ctx.from.id); await ctx.reply("Upload completed successfully."); }
   catch(error) { await ctx.reply("Upload failed: "+String(error).slice(0,700)); }

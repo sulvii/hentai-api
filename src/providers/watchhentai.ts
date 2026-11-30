@@ -120,7 +120,7 @@ export class WatchHentai {
       for (const tag of tags) {
         const attrs = ["src","data-src","data-litespeed-src","data-lazy-src","data-url","data-iframe-src","data-player","href"];
         for (const attr of attrs) {
-          const re = new RegExp("(?:^|\\\\s)"+attr+"\\\\s*=\\\\s*([\\"'])(.*?)\\\\1","i");
+          const re = new RegExp("(?:^|\\s)"+attr+"\\s*=\\s*([\\"'])(.*?)\\1","i");
           const m = tag.match(re);
           if (!m) continue;
           const value = this.decodeHtml(m[2]);

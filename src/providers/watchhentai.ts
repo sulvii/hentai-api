@@ -65,6 +65,124 @@ export class WatchHentai {
       return url.toString();
     } catch { return ""; }
   }
+  private decodeHtml(value: string): string {
+    return value
+      .replace(/&amp;/gi, "&").replace(/&#x2f;/gi, "/").replace(/&#x3a;/gi, ":")
+      .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
+      .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'");
+  }
+  private isMediaUrl(value: string, mime = ""): boolean {
+    try {
+      const url = new URL(value);
+      const path = url.pathname.toLowerCase();
+      return /\.(mp4|m3u8|mpd|webm|mkv|mov|ts)$/i.test(path) ||
+        /^video\//i.test(mime) || /mpegurl|dash\+xml/i.test(mime);
+    } catch { return false; }
+  }
+  private async scrapeEpisodePage(slug: string): Promise<Array<{src:string;type?:string;label:string}>> {
+    const headers = {
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "accept-language": "en-US,en;q=0.9",
+      "referer": "https://watchhentai.net/"
+    };
+    const pages = [
+      "https://watchhentai.net/videos/" + encodeURIComponent(slug) + "/",
+      "https://watchhentai.net/download/" + encodeURIComponent(slug) + "/"
+    ];
+    const found: Array<{src:string;type?:string;label:string}> = [];
+    const seen = new Set<string>();
+    const addMedia = (rawValue: unknown, label: string, mime = "") => {
+      if (typeof rawValue !== "string" || !rawValue.trim()) return;
+      let raw = this.decodeHtml(rawValue.trim());
+      for (let i=0; i<3; i++) {
+        try { const decoded=decodeURIComponent(raw); if(decoded===raw) break; raw=decoded; }
+        catch { break; }
+      }
+      const src = this.normalizeVideoUrl(raw);
+      if (!src || !this.isMediaUrl(src,mime) || seen.has(src)) return;
+      seen.add(src);
+      const path = new URL(src).pathname.toLowerCase();
+      found.push({src,type:mime || (path.endsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp4"),label});
+    };
+    const pageErrors: string[] = [];
+    for (const pageUrl of pages) {
+      let html = "";
+      try {
+        const response = await fetch(pageUrl,{headers,signal:AbortSignal.timeout(20000),redirect:"follow"});
+        if (!response.ok) { pageErrors.push(new URL(pageUrl).pathname+" HTTP "+response.status); continue; }
+        html = await response.text();
+      } catch (error) { pageErrors.push(new URL(pageUrl).pathname+" "+String(error).slice(0,140)); continue; }
+
+      // Extract iframe/media attributes regardless of their order or quote style.
+      const tags = html.match(/<(?:iframe|video|source|embed)\b[^>]*>/gi) || [];
+      const playerPages: string[] = [];
+      for (const tag of tags) {
+        const attrs = ["src","data-src","data-litespeed-src","data-lazy-src","data-url","data-iframe-src","data-player","href"];
+        for (const attr of attrs) {
+          const re = new RegExp("(?:^|\\\\s)"+attr+"\\\\s*=\\\\s*([\\"'])(.*?)\\\\1","i");
+          const m = tag.match(re);
+          if (!m) continue;
+          const value = this.decodeHtml(m[2]);
+          let candidate = "";
+          try { candidate = new URL(value,pageUrl).toString(); } catch { continue; }
+          try {
+            const player = new URL(candidate);
+            const embedded = player.searchParams.get("source");
+            if (embedded) addMedia(embedded,"Embedded player source","video/mp4");
+          } catch { /* invalid player candidate */ }
+          if (this.isMediaUrl(candidate)) addMedia(candidate,"Page media source");
+          else if (/^https?:/i.test(candidate) && (candidate.includes("/jwplayer/") || candidate.includes("/plyr/") || tag.startsWith("<iframe"))) {
+            if (!playerPages.includes(candidate)) playerPages.push(candidate);
+          }
+        }
+      }
+
+      // Some themes store JWPlayer sources directly in inline scripts or JSON-LD.
+      const sourceParam = /[?&]source=([^"'<>\\s]+)/gi;
+      let match: RegExpExecArray | null;
+      while ((match=sourceParam.exec(html))!==null) addMedia(match[1],"Page embedded source","video/mp4");
+      const filePatterns = [
+        /["'](?:file|contentUrl|src)["']\\s*:\\s*["']([^"']+)["']/gi,
+        /\\b(?:file|contentUrl)\\s*:\\s*["']([^"']+)["']/gi
+      ];
+      for (const pattern of filePatterns) {
+        while ((match=pattern.exec(html))!==null) addMedia(match[1],"Inline player source","video/mp4");
+      }
+
+      // Download buttons often use onclick instead of href. Extract only real media URLs.
+      const buttons = html.match(/<(?:button|a)\b[^>]*(?:onclick|href|data-url|data-download)[^>]*>/gi) || [];
+      for (const tag of buttons) {
+        const urls = tag.match(/https?:[^"'\\s<>]+/gi) || [];
+        for (const raw of urls) {
+          const cleaned = this.decodeHtml(raw).replace(/[),;]+$/,"");
+          addMedia(cleaned,"Download button source","video/mp4");
+        }
+      }
+
+      // The iframe itself is not a video. Fetch it and inspect its JWPlayer JSON.
+      for (const playerUrl of playerPages.slice(0,4)) {
+        try {
+          const response = await fetch(playerUrl,{headers:{...headers,referer:pageUrl},signal:AbortSignal.timeout(15000),redirect:"follow"});
+          if (!response.ok) { pageErrors.push("player HTTP "+response.status); continue; }
+          const playerHtml = await response.text();
+          const embeddedPattern = /[?&]source=([^"'<>\\s]+)/gi;
+          while ((match=embeddedPattern.exec(playerUrl+" "+playerHtml))!==null) addMedia(match[1],"JWPlayer CDN source","video/mp4");
+          const playerFiles = [
+            /["'](?:file|src|contentUrl)["']\\s*:\\s*["']([^"']+)["']/gi,
+            /\\b(?:file|contentUrl)\\s*:\\s*["']([^"']+)["']/gi
+          ];
+          for (const pattern of playerFiles) {
+            while ((match=pattern.exec(playerHtml))!==null) addMedia(match[1],"JWPlayer file source","video/mp4");
+          }
+        } catch (error) { pageErrors.push("player fetch "+String(error).slice(0,100)); }
+      }
+    }
+    if (!found.length && pageErrors.length) {
+      console.warn("[watchhentai] direct page scrape diagnostics:", pageErrors.join(" | "));
+    }
+    return found;
+  }
   private collectVideoSources(payload: any): Array<{src:string;type?:string;label:string}> {
     const found: Array<{src:string;type?:string;label:string}> = [];
     const seen = new Set<string>();
@@ -122,23 +240,32 @@ export class WatchHentai {
     let watchError: unknown;
     try { data = await this.get("/watch/" + encodeURIComponent(safe)); }
     catch (error) { watchError = error; }
-    let cleanSources = this.collectVideoSources(data);
+
+    let sources = this.collectVideoSources(data);
     let download: any = {};
     let downloadError: unknown;
-    if (!cleanSources.length) {
+    if (!sources.length) {
       try {
         download = await this.get("/download/" + encodeURIComponent(safe));
-        cleanSources = this.collectVideoSources(download);
+        sources = this.collectVideoSources(download);
       } catch (error) { downloadError = error; }
     }
-    if (!cleanSources.length) {
+    // The public API parser can miss the site's iframe when attributes are
+    // ordered differently or use src rather than data-litespeed-src. Scrape
+    // the canonical episode/download pages directly as an independent fallback.
+    let directScrapeError: unknown;
+    if (!sources.length) {
+      try { sources = await this.scrapeEpisodePage(safe); }
+      catch (error) { directScrapeError = error; }
+    }
+    if (!sources.length) {
       const keys = (value:any) => value && typeof value === "object" ? Object.keys(value).join(",") : typeof value;
       throw new Error(
-        "WatchHentai API returned no usable HTTP(S) video URLs. " +
-        "watch keys=[" + keys(data) + "], player keys=[" + keys(data?.player) + "], " +
-        "download keys=[" + keys(download) + "]. " +
-        (watchError ? "watch error=" + String(watchError) + ". " : "") +
-        (downloadError ? "download error=" + String(downloadError) : "Check whether the source episode has download buttons.")
+        "No downloadable video URL found. Watch API fields=["+keys(data)+
+        "], player fields=["+keys(data?.player)+"], download fields=["+keys(download)+
+        "]. "+(watchError ? "watch API: "+String(watchError)+". " : "")+
+        (downloadError ? "download API: "+String(downloadError)+". " : "")+
+        (directScrapeError ? "direct page scrape: "+String(directScrapeError) : "The episode page exposed no direct media URL or downloadable source.")
       );
     }
     const meta = Object.keys(data || {}).length ? data : download;
@@ -153,7 +280,7 @@ export class WatchHentai {
       thumbnail:String(meta.thumbnail || ""),
       playerThumbnail:String(player.thumbnail || ""),
       genres:Array.isArray(meta.genres) ? meta.genres.map((g:any)=>String(g.name || g)).filter(Boolean) : [],
-      sources:cleanSources
+      sources
     };
   }
 }

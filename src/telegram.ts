@@ -167,18 +167,21 @@ async function downloadConvert(source: MediaSource, referer: string) {
     if (!response.ok || !response.body) throw new Error("Video source HTTP " + response.status + " " + response.statusText);
     const contentType = (response.headers.get("content-type") || "").toLowerCase();
     const contentLength = Number(response.headers.get("content-length") || 0);
+    const firstReader = response.body.getReader();
     if (contentType.includes("text/html") || contentType.includes("application/xhtml")) {
       await firstReader.cancel().catch(() => undefined);
       throw new Error("Provider returned an HTML player page instead of a video stream; refusing to pass it to FFmpeg.");
     }
-    if (contentLength > maxBytes) throw new Error("Source exceeds TELEGRAM_MAX_VIDEO_BYTES: " + contentLength);
-    const firstReader = response.body.getReader();
+    if (contentLength > maxBytes) {
+      await firstReader.cancel().catch(() => undefined);
+      throw new Error("Source exceeds TELEGRAM_MAX_VIDEO_BYTES: " + contentLength);
+    }
     const first = await firstReader.read();
     if (first.done) throw new Error("Video source returned an empty response");
     const prefix = Buffer.from(first.value);
     const finalUrl = response.url || source.url;
     const disposition = response.headers.get("content-disposition") || "";
-    const isMp4 = contentType.includes("video/mp4") || /\\.mp4(?:$|[?#])/i.test(finalUrl) || /filename[^;]*\\.mp4/i.test(disposition) || (prefix.length >= 8 && prefix.toString("ascii",4,8) === "ftyp");
+    const isMp4 = contentType.includes("video/mp4") || /\.mp4(?:$|[?#])/i.test(finalUrl) || /filename[^;]*\\.mp4/i.test(disposition) || (prefix.length >= 8 && prefix.toString("ascii",4,8) === "ftyp");
     if (isMp4) {
       const nodeStream = Readable.from((async function* () {
         yield prefix;

@@ -65,7 +65,26 @@ Create a `.env` file in the root directory of the project and add the following 
 MONGODB_URL=mongodb://localhost:27017/hentai-api # Optional for API; required by Telegram worker for persistent mappings and duplicate protection
 TELEGRAM_BOT_TOKEN=your_bot_token # Required for Telegram worker
 TELEGRAM_ADMIN_IDS=123456789 # Required for Telegram worker
+# Optional large-file MTProto uploader (use a dedicated Telegram account that is admin in destination channels)
+# Generate a teleproto/GramJS StringSession for that account; do NOT use the bot token here.
+TELEGRAM_USER_API_ID=your_api_id
+TELEGRAM_USER_API_HASH=your_api_hash
+TELEGRAM_USER_SESSION=your_private_user_session_string
 ```
+
+### Large Telegram uploads with a separate user session
+
+The worker can send files larger than the cloud Bot API upload limit through MTProto using a separate Telegram user account. Add that account as an administrator with **Post Messages** permission in every destination channel, then set these Heroku Config Vars:
+
+- `TELEGRAM_USER_API_ID` — API ID from [my.telegram.org](https://my.telegram.org)
+- `TELEGRAM_USER_API_HASH` — API hash for the same Telegram application
+- `TELEGRAM_USER_SESSION` — private StringSession for the separate uploader account
+
+The user-session uploader is used for files larger than `TELEGRAM_CLOUD_UPLOAD_LIMIT_BYTES` (default about 48 MiB). Smaller files continue through the bot token. Upload progress continues to be reported by the bot. The session is a full account credential: store it only in Heroku Config Vars, never in source control or chat. Revoke it from Telegram's Devices page if it is exposed.
+
+**Session compatibility:** the current Node worker uses the Teleproto `StringSession` format (compatible with GramJS sessions). Pyrogram and Telethon session strings are different formats and cannot be pasted into this variable as-is; generate a dedicated Teleproto/GramJS session for the separate account.
+
+The account must be authorized and must be able to post in the destination channel. MTProto avoids the Bot API's 50 MiB cloud upload cap, but does not bypass Telegram account restrictions, flood limits, Heroku dyno memory/disk quotas, or temporary filesystem limits. Test with one medium-sized file before enabling unattended large uploads.
 
 ### Running the API
 To run the API in development mode, use the following command:

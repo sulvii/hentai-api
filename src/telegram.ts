@@ -257,9 +257,13 @@ async function downloadConvert(source: MediaSource, referer: string) {
       }
       const contentType = (response.headers.get("content-type") || "").toLowerCase();
       const contentLength = Number(response.headers.get("content-length") || 0);
+      const finalUrl = new URL(response.url);
       if (contentType.includes("text/html") || contentType.includes("application/xhtml")) {
         await response.body.cancel().catch(() => undefined);
-        throw new Error("Provider returned an HTML page instead of a video file.");
+        // Keep diagnostics useful without logging signed query strings or full URLs.
+        throw new Error("Provider returned HTML instead of video (HTTP " + response.status +
+          ", host " + finalUrl.hostname + ", content-type " + (contentType || "missing") +
+          "). This source is a webpage/blocked redirect, not a media file.");
       }
       if (contentLength > maxBytes) {
         await response.body.cancel().catch(() => undefined);

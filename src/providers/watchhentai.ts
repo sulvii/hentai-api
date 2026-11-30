@@ -14,7 +14,7 @@ export class WatchHentai {
     if (body?.success === false) throw new Error(String(body.error || "WatchHentai API request failed"));
     return record(body);
   }
-  public qualityScore(label: string): number { return Number(label.match(/(\\d{3,4})p/i)?.[1] || 0); }
+  public qualityScore(label: string): number { return Number(label.match(/(\d{3,4})p/i)?.[1] || 0); }
   public async search(query: string): Promise<WatchHentaiSearchItem[]> {
     const data = await this.get("/search?q=" + encodeURIComponent(query));
     const rows = Array.isArray(data) ? data : data.results || data.items || data.series || [];

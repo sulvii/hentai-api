@@ -189,6 +189,19 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
   }
   throw new Error("Provider key required. Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
 }
+async function createVideoThumbnail(videoFile: string, outputFile: string): Promise<boolean> {
+  if (!ffmpegPath) return false;
+  try {
+    await runFfmpeg(["-hide_banner","-nostdin","-y","-loglevel","error","-ss","00:00:01","-i",videoFile,"-frames:v","1","-vf","scale=320:320:force_original_aspect_ratio=decrease","-q:v","5",outputFile], 120000);
+    const info = await stat(outputFile);
+    if (info.size <= 0 || info.size >= 200 * 1024) { await rm(outputFile,{force:true}); return false; }
+    return true;
+  } catch (error) {
+    console.warn("[worker] generated video thumbnail unavailable; Telegram may create its own:", String(error));
+    await rm(outputFile,{force:true});
+    return false;
+  }
+}
 async function probeDurationSeconds(file: string): Promise<number> {
   return new Promise((resolve, reject) => {
     if (!ffmpegPath) return reject(new Error("FFmpeg binary unavailable"));
@@ -399,6 +412,9 @@ async function uploadEpisode(key: string, requestedBy: number) {
         await log(key,"video_converted_and_verified",{ bytes:video.size, source:source.label });
         let destination = requestedDestination;
         const metadata = currentMetadata;
+        const thumbnailPath = join(video.dir, "telegram-thumbnail.jpg");
+        const hasVideoThumbnail = await createVideoThumbnail(video.file, thumbnailPath);
+        if (hasVideoThumbnail) await log(key,"video_thumbnail_generated",{ bytes:(await stat(thumbnailPath)).size, width:320 });
         const stickerId = process.env.PRIORITY_STICKER_ID || process.env.STICKER_ID || "";
         const infoCaption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.synopsis ? `<blockquote>${escapeHtml(metadata.synopsis).slice(0,1800)}</blockquote>` : "", metadata?.genres?.length ? `<b>Genres:</b> ${escapeHtml(metadata.genres.join(", "))}` : "", metadata?.sourceUrl ? `<a href="${metadata.sourceUrl}">Source</a>` : ""].filter(Boolean).join("\n\n").slice(0,1024);
         if (metadata?.poster && /^https:\/\//i.test(metadata.poster)) {
@@ -449,6 +465,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
               caption: [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\\n"),
               parse_mode: "HTML",
               supports_streaming: true,
+              ...(hasVideoThumbnail ? { thumbnail: new InputFile(thumbnailPath) } : {}),
             });
             updateProgress(fileInfo.size, fileInfo.size);
             await editChain;

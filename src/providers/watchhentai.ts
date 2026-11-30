@@ -207,6 +207,10 @@ export class WatchHentai {
       const mediaPath = /\.(mp4|m3u8|mpd|webm|mkv|mov|ts)$/i.test(path);
       const type = String(mime || "").toLowerCase();
       const videoMime = type.startsWith("video/") || /mpegurl|dash\+xml/.test(type) || /^(mp4|m3u8|mpd|hls)$/.test(type);
+      // WatchHentai API metadata can incorrectly label its own episode page as
+      // video/mp4. Never accept a site page as media based on metadata alone.
+      const host = url.hostname.toLowerCase().replace(/^www\./, "");
+      if (host === "watchhentai.net" && !mediaPath) return;
       if (!mediaPath && !videoMime) return;
       seen.add(src);
       found.push({src, type: type.startsWith("video/") || type.includes("mpegurl") || type.includes("dash+xml")

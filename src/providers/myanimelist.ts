@@ -12,8 +12,8 @@ export type MALAnimeMetadata = {
 };
 
 function normalize(value: string): string {
-  return value.toLowerCase().normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, " ").trim().replace(/\\s+/g, " ");
+  return value.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
 }
 
 function similarity(a: string, b: string): number {
@@ -39,8 +39,8 @@ function titleCandidates(node: any): string[] {
 
 function cleanSynopsis(value: unknown): string {
   if (typeof value !== "string") return "";
-  return value.replace(/\\[nr]/g, " ").replace(/<[^>]*>/g, " ")
-    .replace(/\\s+/g, " ").trim();
+  return value.replace(/\[nr]/g, " ").replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ").trim();
 }
 
 export class MyAnimeList {
@@ -121,7 +121,7 @@ export class MyAnimeList {
       ...(Number.isFinite(startYear) && startYear > 1900 ? { year: startYear } : {}),
       ...(studios.length ? { studio: studios.slice(0, 2).join(", ") } : {}),
       ...(Number(anime.num_episodes) > 0 ? { totalEpisodes: Number(anime.num_episodes) } : {}),
-      ...(anime.status ? { status: String(anime.status).replace(/_/g, " ").replace(/\\b\\w/g, (x: string) => x.toUpperCase()) } : {}),
+      ...(anime.status ? { status: String(anime.status).replace(/_/g, " ").replace(/\b\w/g, (x: string) => x.toUpperCase()) } : {}),
       ...(anime.media_type ? { type: String(anime.media_type).toUpperCase() } : {}),
       ...(Number(anime.mean) > 0 ? { rating: Number(anime.mean) } : {}),
     };

@@ -464,37 +464,33 @@ function escapeHtmlLimit(value: string, maxLength: number): string {
 function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: string, episodeLabel: string): string {
   const title = metadata?.title || fallbackTitle;
   const episodeNumber = episodeLabel.match(/\d+/)?.[0] || "01";
+  const seasonNumber = episodeLabel.match(/season[-_ ]?(\d+)/i)?.[1] || "1";
   const details = [
-    "<b>Season:</b> Season 1",
+    "<b>Season:</b> Season " + seasonNumber,
     "<b>Episode:</b> " + episodeNumber,
-    "<b>Type:</b> " + escapeHtml(metadata?.type || "OVA"),
+    metadata?.type ? "<b>Type:</b> " + escapeHtml(metadata.type) : "",
     metadata?.genres?.length ? "<b>Genres:</b> " + escapeHtml(metadata.genres.join(", ")) : "",
     metadata?.rating ? "<b>Rating:</b> " + metadata.rating.toFixed(1) + "/10" : "",
     metadata?.status ? "<b>Status:</b> " + escapeHtml(metadata.status) : "",
     metadata?.totalEpisodes ? "<b>Episodes:</b> " + metadata.totalEpisodes : "",
     metadata?.studio ? "<b>Studio:</b> " + escapeHtml(metadata.studio) : "",
   ].filter(Boolean).join("\n");
-  const titlePart = "<b>❝ " + escapeHtmlLimit(title, 180) + " ❞</b>";
+  const titlePart = "<blockquote><b>❝ " + escapeHtmlLimit(title, 180) + " ❞</b></blockquote>";
   const divider = "━━━━━━━━━━━━━━━━━━";
-  const source = metadata?.sourceUrl || "";
-  const sourcePart = source && /^https:\/\//i.test(source) ? '<a href="' + escapeHtml(source) + '">Source</a>' : "";
   const synopsis = (metadata?.synopsis || "").replace(/\s+/g, " ").trim();
-  const fixed = [titlePart, divider, details, divider, sourcePart].filter(Boolean).join("\n\n");
+  const fixed = [titlePart, divider, details, divider].filter(Boolean).join("\n");
   const synopsisBudget = Math.max(0, 1024 - fixed.length - 45);
   const synopsisPart = synopsis && synopsisBudget > 40
     ? "<blockquote expandable><b>Synopsis:</b> " + escapeHtmlLimit(synopsis, synopsisBudget) + "</blockquote>"
     : "";
-  return [titlePart, divider, details, divider, synopsisPart, sourcePart].filter(Boolean).join("\n\n");
+  return [titlePart, divider, "<blockquote>" + details + "</blockquote>", divider, synopsisPart].filter(Boolean).join("\n");
 }
 function safeFilePart(value: string): string {
-  return value.replace(/[\\/:*?"<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 100);
+  return value.replace(/[\\/:*?"<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 180);
 }
 function episodeFileName(title: string, sourceLabel: string, key: string): string {
   const episode = key.match(/episode[-_ ]?(\d+)/i)?.[1] || "01";
-  const season = key.match(/season[-_ ]?(\d+)/i)?.[1] || "1";
-  const quality = sourceLabel.match(/(2160p|1080p|720p|480p|360p|240p)/i)?.[1] || "HD";
-  return "[S" + season.padStart(2, "0") + "-" + episode.padStart(2, "0") + "] " +
-    safeFilePart(title) + " Season " + season + " [Sub] [" + quality + "] @Ongoing_Anime_Time.mkv";
+  return safeFilePart(title) + " Episode " + episode.padStart(2, "0") + ".mkv";
 }
 async function uploadEpisode(key: string, requestedBy: number, forceResend = false) {
   currentMetadata = undefined;

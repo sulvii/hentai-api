@@ -202,10 +202,10 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
   // suffix before asking MAL to search the series name.
   const rawSlug = providerKey.replace(/^(?:watchhentai|hanime):/i, "").trim();
   const slugTitle = rawSlug
-    .replace(/-episode-\\d+(?:-id-\\d+)?(?:-.*)?$/i, "")
+    .replace(/-episode-\d+(?:-id-\d+)?(?:-.*)?$/i, "")
     .replace(/-(?:480p|720p|1080p|2160p).*$/i, "")
     .replace(/[-_]+/g, " ")
-    .replace(/\\s+/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
   const providerTitle = (existing.title || fallbackTitle).trim();
   const query = slugTitle.length >= 3 ? slugTitle : providerTitle;

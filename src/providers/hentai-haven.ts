@@ -199,7 +199,16 @@ export class HentaiHaven {
       $(".post-content_item:nth-child(4) .summary-content").text()
     ) as number;
     const released = Number($(".post-status .summary-content a").text().trim());
-    const summary = $(".description-summary p").text().trim();
+    const summary = [
+      $(".description-summary p").text(),
+      $(".description-summary").text(),
+      $(".description-detail").text(),
+      $(".summary__content").text(),
+      $('[itemprop="description"]').text(),
+      $('meta[name="description"]').attr("content") || "",
+      $('meta[property="og:description"]').attr("content") || "",
+    ].map(value => String(value || "").replace(/\\s+/g, " ").trim())
+      .find(value => value.length >= 20 && !/^(?:synopsis unavailable|no description|not available)[.! ]*$/i.test(value)) || "";
 
     const genres: Genre[] = [];
     const episodes: HentaiEpisode[] = [];

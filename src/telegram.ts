@@ -1,7 +1,7 @@
 import { Bot, InputFile } from "grammy";
 import { MongoClient } from "mongodb";
 import { mkdtemp, rm, stat, open } from "node:fs/promises";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createWriteStream } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
@@ -59,16 +59,6 @@ function formatElapsed(seconds: number): string {
   const hours = Math.floor(safe / 3600), minutes = Math.floor((safe % 3600) / 60), secs = safe % 60;
   return hours ? hours + "h, " + minutes + "m, " + secs + "s" : minutes ? minutes + "m, " + secs + "s" : secs + "s";
 }
-async function* uploadStreamWithProgress(file: string, total: number, onProgress: (current: number, total: number) => void): AsyncGenerator<Buffer> {
-  let current = 0;
-  for await (const chunk of createReadStream(file)) {
-    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as any);
-    current += data.length;
-    onProgress(current, total);
-    yield data;
-  }
-}
-
 const log = async (slug: string, event: string, details: Record<string, unknown> = {}) => {
   const entry = { slug, event, details, at: new Date() };
   console.log(JSON.stringify(entry));
@@ -232,7 +222,9 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
       year: result.year || existing.year,
       studio: result.studio || existing.studio,
       totalEpisodes: result.totalEpisodes || existing.totalEpisodes,
-      status: result.status || existing.status,\n      type: result.type || existing.type,\n      rating: result.rating || existing.rating,
+      status: result.status || existing.status,
+      type: result.type || existing.type,
+      rating: result.rating || existing.rating,
     };
     console.info("[mal] matched:", result.title, {
       poster: Boolean(result.poster),
@@ -607,12 +599,12 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
                 onProgress: updateProgress,
               });
             } else {
-              sentMessage = await bot!.api.sendDocument(chatId, new InputFile(uploadStreamWithProgress(file, fileInfo.size, updateProgress), basename(file)), {
+              sentMessage = await bot!.api.sendDocument(chatId, new InputFile(file), {
                 caption, parse_mode: "HTML",
                 ...(hasVideoThumbnail ? { thumbnail: new InputFile(thumbnailPath) } : {}),
               });
             }
-            updateProgress(fileInfo.size, fileInfo.size);
+            if (fileInfo.size <= cloudBotApiLimitBytes || !(process.env.TELEGRAM_USER_SESSION || "").trim()) updateProgress(fileInfo.size, fileInfo.size);
             await editChain;
             if (progressMessage) {
               const finalBody = "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\n<blockquote><b>Status:</b> Uploaded\n<code>[●●●●●●●●●●●●]</code> 100.00%</blockquote>\n<blockquote><b>Size:</b> " + formatBytes(fileInfo.size) + " out of ~ " + formatBytes(fileInfo.size) + "\n<b>Speed:</b> —\n<b>Time Took:</b> " + formatElapsed((Date.now() - startedAt) / 1000) + "\n<b>Time Left:</b> 0s</blockquote>\n<b>File(s) Encoded:</b> 1 / 1";

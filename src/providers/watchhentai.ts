@@ -8,11 +8,28 @@ export class WatchHentai {
   private readonly base: string;
   constructor(base: string) { this.base = base.replace(/\/+$/, ""); }
   private async get(path: string): Promise<any> {
-    const response = await fetch(this.base + path, { headers: { accept: "application/json", "user-agent": "hanimenew-telegram-worker/1.0" }, signal: AbortSignal.timeout(25000) });
-    if (!response.ok) throw new Error(`WatchHentai API returned HTTP ${response.status}`);
-    const body = await response.json() as any;
-    if (body?.success === false) throw new Error(String(body.error || "WatchHentai API request failed"));
-    return record(body);
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const response = await fetch(this.base + path, { headers: { accept: "application/json", "user-agent": "hanimenew-telegram-worker/1.0" }, signal: AbortSignal.timeout(20000) });
+        if (!response.ok) {
+          const error = new Error(`WatchHentai API returned HTTP ${response.status}`);
+          // Retry only transient upstream failures; do not loop on missing/invalid slugs.
+          if (response.status < 500 && response.status !== 429) throw error;
+          lastError = error;
+        } else {
+          const body = await response.json() as any;
+          if (body?.success === false) throw new Error(String(body.error || "WatchHentai API request failed"));
+          return record(body);
+        }
+      } catch (error) {
+        lastError = error;
+        const message = String(error);
+        if (/HTTP 4\\d\\d/.test(message) && !/HTTP 429/.test(message)) throw error;
+      }
+      if (attempt < 3) await new Promise(resolve => setTimeout(resolve, attempt * 1200));
+    }
+    throw new Error("WatchHentai provider is temporarily unavailable after 3 attempts: " + String(lastError || "unknown upstream error"));
   }
   public qualityScore(label: string): number { return Number(label.match(/(\d{3,4})p/i)?.[1] || 0); }
   private normalizeSeriesRows(data: any): WatchHentaiSearchItem[] {

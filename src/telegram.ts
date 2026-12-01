@@ -108,7 +108,7 @@ function validateSource(raw: string): string {
   return u.toString();
 }
 type MediaSource = { url: string; headers?: Record<string,string>; label: string };
-type UploadMetadata = { title: string; synopsis?: string; poster?: string; thumbnail?: string; genres?: string[]; episodeTitle?: string; sourceUrl?: string; year?: number; studio?: string; totalEpisodes?: number; status?: string; type?: string; rating?: number };
+type UploadMetadata = { title: string; synopsis?: string; poster?: string; thumbnail?: string; genres?: string[]; episodeTitle?: string; year?: number; studio?: string; totalEpisodes?: number; status?: string; type?: string; rating?: number };
 let currentMetadata: UploadMetadata | undefined;
 async function resolveSources(key: string): Promise<{ title: string; referer: string; sources: MediaSource[] }> {
   if (key.startsWith("watchhentai:")) {
@@ -118,7 +118,7 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
     const candidates = [...episode.sources].sort((a,b) => watchHentai.qualityScore(b.label)-watchHentai.qualityScore(a.label));
     const sources = candidates.map(s => ({ url: validateSource(s.src), label: s.label || "WatchHentai source" }));
     if (!sources.length) throw new Error("WatchHentai returned no direct MP4 sources for this episode.");
-    currentMetadata = { title: episode.seriesTitle || episode.title || slug, synopsis: episode.synopsis, poster: episode.seriesPoster || episode.thumbnail, thumbnail: episode.thumbnail || episode.playerThumbnail, genres: episode.genres, episodeTitle: episode.episodeTitle || "Episode", sourceUrl: episode.url };
+    currentMetadata = { title: episode.seriesTitle || episode.title || slug, synopsis: episode.synopsis, poster: episode.seriesPoster || episode.thumbnail, thumbnail: episode.thumbnail || episode.playerThumbnail, genres: episode.genres, episodeTitle: episode.episodeTitle || "Episode" };
     return { title: currentMetadata.title, referer: "https://watchhentai.net/", sources };
   }
   if (key.startsWith("hanime:")) {
@@ -147,7 +147,6 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
         thumbnail: String(info.posterUrl || info.coverUrl || ""),
         genres: tags,
         episodeTitle: "Episode",
-        sourceUrl: "https://hanime.tv/videos/hentai/" + encodeURIComponent(slug),
       };
     } catch (error) {
       // Metadata is optional for upload; a blocked HTML page must not discard a valid manifest.

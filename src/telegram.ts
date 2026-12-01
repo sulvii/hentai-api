@@ -180,42 +180,109 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
   }
   throw new Error("Provider key required. Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
 }
-async function findExternalSynopsis(title: string): Promise<string> {
-  const normalize = (value: string) => value.toLowerCase().normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
-  const target = normalize(title);
-  if (!target) return "";
-  // Synopsis-only fallback: never replace MAL poster, title, rating or other metadata.
-  try {
-    const matches = await watchHentai.search(title);
-    const best = matches.find(item => {
-      const candidate = normalize(item.title);
-      return candidate === target || candidate.includes(target) || target.includes(candidate);
-    });
-    if (best) {
-      const series = await watchHentai.series(best.slug);
-      if (series.synopsis?.trim()) {
-        console.info("[synopsis] using WatchHentai fallback", { title: best.title });
-        return series.synopsis.trim();
+function usableSynopsis(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const cleaned = value.replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&").replace(/\\s+/g, " ").trim();
+  if (cleaned.length < 12 || /^(?:episode details unavailable|synopsis unavailable|no synopsis(?: available)?|not available|n\\/?a|unknown)[.! ]*$/i.test(cleaned)) return "";
+  return cleaned;
+}
+
+function normalizeLookupTitle(value: string): string {
+  return value.toLowerCase().normalize("NFKD")
+    .replace(/[\\u0300-\\u036f]/g, "")
+    .replace(/\\b(?:episode|ep|season|s|id)\\s*[-_#]?\\s*\\d+\\b/gi, " ")
+    .replace(/\\b(?:480p|720p|1080p|2160p|ova|uncensored|censored|sub|dub)\\b/gi, " ")
+    .replace(/[^a-z0-9]+/g, " ").replace(/\\s+/g, " ").trim();
+}
+
+function lookupTitleScore(query: string, candidate: string): number {
+  const a = normalizeLookupTitle(query);
+  const b = normalizeLookupTitle(candidate);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.includes(b) || b.includes(a)) return 0.92;
+  const left = new Set(a.split(" ").filter(word => word.length > 1));
+  const right = new Set(b.split(" ").filter(word => word.length > 1));
+  if (!left.size || !right.size) return 0;
+  const overlap = [...left].filter(word => right.has(word)).length;
+  const dice = (2 * overlap) / (left.size + right.size);
+  const containment = overlap / Math.min(left.size, right.size);
+  return Math.max(dice, containment * 0.82);
+}
+
+async function findExternalSynopsis(titleCandidates: string[]): Promise<string> {
+  const queries = [...new Set(titleCandidates.map(x => x.trim()).filter(x => x.length >= 3))]
+    .slice(0, 4);
+  if (!queries.length) return "";
+
+  // First try WatchHentai. Compare against every returned title instead of
+  // requiring literal equality; provider catalogs often use alternate spacing,
+  // punctuation, or romanization. A conservative score avoids wrong-series matches.
+  for (const query of queries) {
+    try {
+      const matches = await watchHentai.search(query);
+      const ranked = matches
+        .map(item => ({ item, score: Math.max(
+          lookupTitleScore(query, item.title),
+          ...queries.map(candidate => lookupTitleScore(candidate, item.title))
+        ) }))
+        .sort((a, b) => b.score - a.score);
+      const best = ranked[0];
+      if (best && best.score >= 0.58) {
+        const series = await watchHentai.series(best.item.slug);
+        const synopsis = usableSynopsis(series.synopsis);
+        if (synopsis) {
+          console.info("[synopsis] WatchHentai fallback matched", {
+            query, title: best.item.title, score: best.score, length: synopsis.length
+          });
+          return synopsis;
+        }
+        console.warn("[synopsis] WatchHentai match had no synopsis", { title: best.item.title });
+      } else {
+        console.info("[synopsis] no confident WatchHentai match", {
+          query, bestTitle: best?.item.title || null, score: best?.score || 0
+        });
       }
+    } catch (error) {
+      console.warn("[synopsis] WatchHentai fallback failed for query:", query, String(error));
     }
-  } catch (error) {
-    console.warn("[synopsis] WatchHentai fallback unavailable:", String(error));
   }
-  try {
-    const matches = await haven.fetchSearchResult(title);
-    const best = matches.find(item => {
-      const candidate = normalize(item.title + " " + (item.alternative || ""));
-      return candidate === target || candidate.includes(target) || target.includes(candidate);
-    });
-    if (best?.id) {
-      const info = await haven.fetchInfo(best.id);
-      if (info.summary?.trim()) {
-        console.info("[synopsis] using HentaiHaven fallback", { title: best.title });
-        return info.summary.trim();
+
+  // HentaiHaven is the second and final source. Its catalogue exposes synopsis
+  // in the series detail's summary field, not the episode's source record.
+  for (const query of queries) {
+    try {
+      const matches = await haven.fetchSearchResult(query);
+      const ranked = matches
+        .map(item => ({ item, score: Math.max(
+          lookupTitleScore(query, item.title),
+          lookupTitleScore(query, item.alternative || ""),
+          ...queries.map(candidate => Math.max(
+            lookupTitleScore(candidate, item.title),
+            lookupTitleScore(candidate, item.alternative || "")
+          ))
+        ) }))
+        .sort((a, b) => b.score - a.score);
+      const best = ranked[0];
+      if (best?.item.id && best.score >= 0.58) {
+        const info = await haven.fetchInfo(best.item.id);
+        const synopsis = usableSynopsis(info.summary);
+        if (synopsis) {
+          console.info("[synopsis] HentaiHaven fallback matched", {
+            query, title: best.item.title, score: best.score, length: synopsis.length
+          });
+          return synopsis;
+        }
+        console.warn("[synopsis] HentaiHaven match had no synopsis", { title: best.item.title });
+      } else {
+        console.info("[synopsis] no confident HentaiHaven match", {
+          query, bestTitle: best?.item.title || null, score: best?.score || 0
+        });
       }
+    } catch (error) {
+      console.warn("[synopsis] HentaiHaven fallback failed for query:", query, String(error));
     }
-  } catch (error) {
-    console.warn("[synopsis] HentaiHaven fallback unavailable:", String(error));
   }
   return "";
 }
@@ -253,7 +320,7 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
         currentMetadata = {
           ...existing,
           title: result.title || query,
-          synopsis: result.synopsis || existing.synopsis,
+          synopsis: usableSynopsis(result.synopsis) || usableSynopsis(existing.synopsis),
           poster: result.poster || existing.poster,
           thumbnail: result.poster || existing.thumbnail || existing.poster,
           genres: result.genres.length ? result.genres : (existing.genres || []),
@@ -279,13 +346,24 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
     }
   }
 
-  if (!(currentMetadata?.synopsis || "").trim()) {
-    const externalSynopsis = await findExternalSynopsis(currentMetadata?.title || providerTitle || fallbackTitle);
-    if (externalSynopsis) {
-      currentMetadata = { ...(currentMetadata || { title: fallbackTitle }), synopsis: externalSynopsis };
-    } else {
-      console.warn("[synopsis] no synopsis found on MAL, WatchHentai, or HentaiHaven");
+  if (!usableSynopsis(currentMetadata?.synopsis)) {
+    const externalSynopsis = await findExternalSynopsis([
+      currentMetadata?.title || "",
+      providerTitle,
+      slugTitle,
+      fallbackTitle,
+    ]);
+    currentMetadata = {
+      ...(currentMetadata || { title: fallbackTitle }),
+      synopsis: externalSynopsis || "",
+    };
+    if (!externalSynopsis) {
+      console.warn("[synopsis] no synopsis found after MAL, WatchHentai, and HentaiHaven lookups", {
+        queries: [currentMetadata?.title || "", providerTitle, slugTitle].filter(Boolean)
+      });
     }
+  } else {
+    currentMetadata = { ...(currentMetadata || { title: fallbackTitle }), synopsis: usableSynopsis(currentMetadata.synopsis) };
   }
 }
 async function createVideoThumbnail(videoFile: string, outputFile: string): Promise<boolean> {

@@ -389,6 +389,20 @@ async function downloadConvert(source: MediaSource, referer: string) {
   }
 }
 function escapeHtml(value: string): string { return value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
+function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: string): string {
+  const title = metadata?.title || fallbackTitle;
+  const synopsis = (metadata?.synopsis || "").replace(/\\s+/g," ").trim();
+  const genres = (metadata?.genres || []).join(", ");
+  const source = metadata?.sourceUrl || "";
+  const titlePart = "<b>" + escapeHtml(title.slice(0,160)) + "</b>";
+  const genrePart = genres ? "<b>Genres:</b> " + escapeHtml(genres.slice(0,220)) : "";
+  const sourcePart = source && /^https:\\/\\//i.test(source) ? '<a href="' + escapeHtml(source) + '">Source</a>' : "";
+  const fixed = [titlePart,genrePart,sourcePart].filter(Boolean);
+  const budget = Math.max(0, 980 - fixed.join("\\n\\n").length - 32);
+  const synopsisPart = synopsis ? "<blockquote>" + escapeHtml(synopsis.slice(0,budget)) + (synopsis.length > budget ? "…" : "") + "</blockquote>" : "";
+  const result = [titlePart,synopsisPart,genrePart,sourcePart].filter(Boolean).join("\\n\\n");
+  return result.length <= 1024 ? result : titlePart;
+}
 async function uploadEpisode(key: string, requestedBy: number) {
   currentMetadata = undefined;
   const mapping = await mappings.findOne({ slug:key });
@@ -429,7 +443,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
           hasVideoThumbnail = await createVideoThumbnail(video.file, thumbnailPath);
         }
         const stickerId = process.env.PRIORITY_STICKER_ID || process.env.STICKER_ID || "";
-        const infoCaption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.synopsis ? `<blockquote>${escapeHtml(metadata.synopsis).slice(0,1800)}</blockquote>` : "", metadata?.genres?.length ? `<b>Genres:</b> ${escapeHtml(metadata.genres.join(", "))}` : "", metadata?.sourceUrl ? `<a href="${metadata.sourceUrl}">Source</a>` : ""].filter(Boolean).join("\n\n").slice(0,1024);
+        const infoCaption = buildInfoCaption(metadata, resolved.title);
         if (hasVideoThumbnail) {
           try {
             await bot!.api.sendPhoto(destination, new InputFile(cardPath), { caption: infoCaption, parse_mode: "HTML" });
@@ -575,9 +589,13 @@ bot!.command("whseries",async ctx=>{
   try {
     const series=await watchHentai.series(slug);
     const episodes=series.episodes.slice(0,30).map(ep=>`${ep.number}. ${ep.title}\n/test watchhentai:${ep.slug}`);
-    const caption=[`<b>${escapeHtml(series.title)}</b>`,series.synopsis ? escapeHtml(series.synopsis).slice(0,900):"",series.genres.length ? "Genres: "+escapeHtml(series.genres.join(", ")):"",`Episodes: ${series.episodes.length}`,...episodes].filter(Boolean).join("\n\n").slice(0,3900);
-    if(series.poster && /^https:\/\//i.test(series.poster)) await ctx.replyWithPhoto(series.poster,{caption,parse_mode:"HTML"});
-    else await ctx.reply(caption,{parse_mode:"HTML"});
+    const photoCaption=[`<b>${escapeHtml(series.title)}</b>`,series.synopsis ? escapeHtml(series.synopsis.replace(/\\s+/g," ").trim().slice(0,650)) : "",series.genres.length ? "<b>Genres:</b> "+escapeHtml(series.genres.join(", ").slice(0,200)) : "",`<b>Episodes:</b> ${series.episodes.length}`].filter(Boolean).join("\\n\\n").slice(0,980);
+    if(series.poster && /^https:\\/\\//i.test(series.poster)) await ctx.replyWithPhoto(series.poster,{caption:photoCaption,parse_mode:"HTML"});
+    else await ctx.reply(photoCaption,{parse_mode:"HTML"});
+    const episodeLines=episodes.length ? episodes : ["No episode links were returned by the provider."];
+    let chunk="";
+    for(const line of episodeLines){const next=chunk ? chunk+"\\n\\n"+line : line;if(next.length>3500 && chunk){await ctx.reply(chunk);chunk=line;}else chunk=next;}
+    if(chunk) await ctx.reply(chunk);
   } catch(error) { return ctx.reply("WatchHentai series lookup failed: "+String(error).slice(0,500)); }
 });
 bot!.command("start",ctx=>ctx.reply("Uploader ready. Providers: WatchHentai, Hanime and HentaiHaven. Commands: /whsearch, /map, /test, /setlogchannel, /status."));

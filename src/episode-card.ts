@@ -65,12 +65,12 @@ export async function createEpisodeCard(
   const rightTitleLines = wrapWords(titleRaw, 38, 2);
   const rightTitleFont = Math.max(25, Math.min(42, 42 - Math.max(0, titleRaw.length - 38) * 0.12));
   const rightTitleSvg = rightTitleLines.map((line, index) =>
-    \`<text x="552" y="\${132 + index * 34}" font-size="\${rightTitleFont}" font-weight="900" fill="#21103e">\${esc(line)}</text>\`
+    '<text x="552" y="' + (132 + index * 34) + '" font-size="' + rightTitleFont + '" font-weight="900" fill="#21103e">' + esc(line) + '</text>'
   ).join("");
   const leftTitleLines = wrapWords(titleRaw, 22, 3);
   const leftTitleFont = Math.max(25, Math.min(34, 34 - Math.max(0, titleRaw.length - 50) * 0.08));
   const leftTitleSvg = leftTitleLines.map((line, index) =>
-    \`<text x="250" y="\${566 + index * 34}" text-anchor="middle" font-family="Arial,sans-serif" font-size="\${leftTitleFont}" font-weight="900" font-style="italic" fill="#fff" stroke="#e97838" stroke-width="5" paint-order="stroke" letter-spacing="-1">\${esc(line)}</text>\`
+    '<text x="250" y="' + (566 + index * 34) + '" text-anchor="middle" font-family="Arial,sans-serif" font-size="' + leftTitleFont + '" font-weight="900" font-style="italic" fill="#fff" stroke="#e97838" stroke-width="5" paint-order="stroke" letter-spacing="-1">' + esc(line) + '</text>'
   ).join("");
   const season = esc((data.season || "SEASON 1").toUpperCase().slice(0, 18));
   const episode = esc((data.episode || "EPISODE").toUpperCase().slice(0, 20));

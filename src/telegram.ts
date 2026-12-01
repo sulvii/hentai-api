@@ -232,7 +232,7 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
       year: result.year || existing.year,
       studio: result.studio || existing.studio,
       totalEpisodes: result.totalEpisodes || existing.totalEpisodes,
-      status: result.status || existing.status,
+      status: result.status || existing.status,\n      type: result.type || existing.type,\n      rating: result.rating || existing.rating,
     };
     console.info("[mal] matched:", result.title, {
       poster: Boolean(result.poster),
@@ -528,7 +528,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
         const cardPath = join(video.dir, "episode-card.jpg");
         let hasVideoThumbnail = false;
         try {
-          await createEpisodeCard({ title:metadata?.title || resolved.title, synopsis:metadata?.synopsis, genres:metadata?.genres, poster:metadata?.poster || metadata?.thumbnail, episode:metadata?.episodeTitle || "EPISODE", year:metadata?.year, studio:metadata?.studio, totalEpisodes:metadata?.totalEpisodes, status:metadata?.status }, cardPath, thumbnailPath);
+          await createEpisodeCard({ title:metadata?.title || resolved.title, synopsis:metadata?.synopsis, genres:metadata?.genres, poster:metadata?.poster || metadata?.thumbnail, episode:metadata?.episodeTitle || "EPISODE", year:metadata?.year, studio:metadata?.studio, totalEpisodes:metadata?.totalEpisodes, status:metadata?.status, rating:metadata?.rating }, cardPath, thumbnailPath);
           hasVideoThumbnail = true;
           await log(key,"landscape_episode_card_generated",{ width:1280, height:720, thumbnailBytes:(await stat(thumbnailPath)).size });
         } catch(cardError) {

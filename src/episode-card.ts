@@ -65,19 +65,21 @@ export async function createEpisodeCard(
   const titleRaw = (data.title || "H-Anime").trim().slice(0, 100);
   // Keep both title placements inside their own safe areas. Two measured lines
   // prevent long titles from colliding with the season/episode banner or header.
-  const rightTitleLines = wrapWords(titleRaw, 36, 2);
-  const rightTitleFont = Math.max(25, Math.min(38, 38 - Math.max(0, titleRaw.length - 32) * 0.18));
+  const rightTitleLines = wrapWords(titleRaw, 34, 2);
+  const rightLongest = Math.max(1, ...rightTitleLines.map(line => line.length));
+  const rightTitleFont = Math.max(25, Math.min(42, Math.floor(650 / (rightLongest * 0.58))));
   const rightTitleSvg = rightTitleLines.map((line, index) =>
-    '<text x="552" y="' + (112 + index * 38) + '" textLength="660" lengthAdjust="spacingAndGlyphs" font-size="' + rightTitleFont + '" font-weight="900" fill="#21103e">' + esc(line) + '</text>'
+    '<text x="552" y="' + (112 + index * 44) + '" text-anchor="start" font-family="Arial,sans-serif" font-size="' + rightTitleFont + '" font-weight="900" fill="#21103e">' + esc(line) + '</text>'
   ).join("");
-  const leftTitleLines = wrapWords(titleRaw, 32, 2);
-  const leftTitleFont = Math.max(20, Math.min(31, 31 - Math.max(0, titleRaw.length - 42) * 0.15));
+  const leftTitleLines = wrapWords(titleRaw, 27, 2);
+  const leftLongest = Math.max(1, ...leftTitleLines.map(line => line.length));
+  const leftTitleFont = Math.max(19, Math.min(32, Math.floor(420 / (leftLongest * 0.60))));
   const leftTitleSvg = leftTitleLines.map((line, index) =>
-    '<text x="250" y="' + (570 + index * 36) + '" textLength="440" lengthAdjust="spacingAndGlyphs" text-anchor="middle" font-family="Arial,sans-serif" font-size="' + leftTitleFont + '" font-weight="900" font-style="italic" fill="#fff" stroke="#e97838" stroke-width="5" paint-order="stroke" letter-spacing="-1">❝ ' + esc(line) + ' ❞</text>'
+    '<text x="250" y="' + (555 + index * 34) + '" text-anchor="middle" font-family="Arial,sans-serif" font-size="' + leftTitleFont + '" font-weight="900" font-style="italic" fill="#fff" stroke="#54205f" stroke-width="5" paint-order="stroke">' + esc(line) + '</text>'
   ).join("");
   const season = esc((data.season || "SEASON 1").toUpperCase().slice(0, 18));
   const episode = esc((data.episode || "EPISODE").toUpperCase().slice(0, 20));
-  const synopsisRaw = (data.synopsis || "Episode details unavailable.")
+  const synopsisRaw = (data.synopsis || "Synopsis unavailable from metadata sources.")
     .replace(/\s+/g, " ").trim().slice(0, 420);
   const synopsisLines = wrapWords(synopsisRaw, 66, 3);
   const synopsisSvg = synopsisLines.map((line, index) =>

@@ -568,7 +568,10 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional priority sticker failed:", String(e)); } }
         const mkv = await remuxToMkv(video.file, video.dir);
         await log(key,"video_remuxed_to_mkv",{ bytes:mkv.size, qualityPreserved:true });
-        let uploadFile = mkv.file;
+        const actualQuality = await probeVideoQuality(video.file);
+        const namedMkv = join(video.dir, episodeFileName(metadata?.title || resolved.title, actualQuality, key));
+        await rename(mkv.file, namedMkv);
+        let uploadFile = namedMkv;
         let uploadBytes = mkv.size;
         const sendVideoTo = async (chatId: string, file: string) => {
           const fileInfo = await stat(file);

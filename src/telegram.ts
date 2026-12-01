@@ -118,7 +118,7 @@ function validateSource(raw: string): string {
   return u.toString();
 }
 type MediaSource = { url: string; headers?: Record<string,string>; label: string };
-type UploadMetadata = { title: string; synopsis?: string; poster?: string; thumbnail?: string; genres?: string[]; episodeTitle?: string; sourceUrl?: string; year?: number; studio?: string; totalEpisodes?: number; status?: string };
+type UploadMetadata = { title: string; synopsis?: string; poster?: string; thumbnail?: string; genres?: string[]; episodeTitle?: string; sourceUrl?: string; year?: number; studio?: string; totalEpisodes?: number; status?: string; type?: string; rating?: number };
 let currentMetadata: UploadMetadata | undefined;
 async function resolveSources(key: string): Promise<{ title: string; referer: string; sources: MediaSource[] }> {
   if (key.startsWith("watchhentai:")) {
@@ -455,18 +455,44 @@ function escapeHtmlLimit(value: string, maxLength: number): string {
   }
   return result;
 }
-function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: string): string {
-  const titlePart = "<b>" + escapeHtmlLimit(metadata?.title || fallbackTitle, 180) + "</b>";
-  const synopsis = (metadata?.synopsis || "").replace(/\s+/g," ").trim();
-  const genres = (metadata?.genres || []).join(", ");
-  const genrePart = genres ? "<b>Genres:</b> " + escapeHtmlLimit(genres, 220) : "";
+function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: string, episodeLabel: string): string {
+  const title = metadata?.title || fallbackTitle;
+  const episodeNumber = episodeLabel.match(/\\d+/)?.[0] || "01";
+  const seasonLine = "<b>Season:</b> Season 1";
+  const details = [
+    seasonLine,
+    "<b>Type:</b> " + escapeHtml(metadata?.type || "OVA"),
+    metadata?.genres?.length ? "<b>Genres:</b> " + escapeHtml(metadata.genres.join(", ")) : "",
+    metadata?.rating ? "<b>Rating:</b> " + metadata.rating.toFixed(1) + "/10" : "",
+    metadata?.status ? "<b>Status:</b> " + escapeHtml(metadata.status) : "",
+    metadata?.totalEpisodes ? "<b>Episodes:</b> " + metadata.totalEpisodes : "",
+    metadata?.studio ? "<b>Studio:</b> " + escapeHtml(metadata.studio) : "",
+  ].filter(Boolean).join("\\n");
+  const synopsis = (metadata?.synopsis || "").replace(/\\s+/g, " ").trim();
+  const synopsisPart = synopsis
+    ? "<blockquote expandable><b>Synopsis:</b> " + escapeHtmlLimit(synopsis, 2200) + "</blockquote>"
+    : "";
+  const divider = "━━━━━━━━━━━━━━━━━━";
   const source = metadata?.sourceUrl || "";
-  const sourcePart = source && /^https:\/\//i.test(source) ? '<a href="' + escapeHtml(source) + '">Source</a>' : "";
-  const fixedLength = [titlePart,genrePart,sourcePart].filter(Boolean).join("\n\n").length;
-  const synopsisBudget = Math.max(0, 970 - fixedLength - 32);
-  const synopsisPart = synopsis ? "<blockquote>" + escapeHtmlLimit(synopsis, synopsisBudget) + (synopsis.length > synopsisBudget ? "…" : "") + "</blockquote>" : "";
-  const result = [titlePart,synopsisPart,genrePart,sourcePart].filter(Boolean).join("\n\n");
-  return result.length <= 1024 ? result : titlePart;
+  const sourcePart = source && /^https:\\/\\//i.test(source) ? '<a href="' + escapeHtml(source) + '">Source</a>' : "";
+  const result = [
+    "<b>❝ " + escapeHtmlLimit(title, 180) + " ❞</b>",
+    divider,
+    details,
+    divider,
+    synopsisPart,
+    sourcePart,
+  ].filter(Boolean).join("\\n\\n");
+  return result.slice(0, 1024);
+}
+function safeFilePart(value: string): string {
+  return value.replace(/[\\\\/:*?"<>|]/g, "").replace(/\\s+/g, " ").trim().slice(0, 100);
+}
+function episodeFileName(title: string, sourceLabel: string, key: string): string {
+  const episode = key.match(/episode[-_ ]?(\\d+)/i)?.[1] || "01";
+  const season = key.match(/season[-_ ]?(\\d+)/i)?.[1] || "1";
+  const quality = sourceLabel.match(/(2160p|1080p|720p|480p|360p|240p)/i)?.[1] || "HD";
+  return `[S${season.padStart(2,"0")}-${episode.padStart(2,"0")}] ${safeFilePart(title)} Season ${season} [Sub] [${quality}] @Ongoing_Anime_Time.mkv`;
 }
 async function uploadEpisode(key: string, requestedBy: number, forceResend = false) {
   currentMetadata = undefined;
@@ -510,7 +536,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
           hasVideoThumbnail = await createVideoThumbnail(video.file, thumbnailPath);
         }
         const stickerId = process.env.PRIORITY_STICKER_ID || process.env.STICKER_ID || "";
-        const infoCaption = buildInfoCaption(metadata, resolved.title);
+        const infoCaption = buildInfoCaption(metadata, resolved.title, metadata?.episodeTitle || key);
         if (hasVideoThumbnail) {
           try {
             await bot!.api.sendPhoto(destination, new InputFile(cardPath), { caption: infoCaption, parse_mode: "HTML" });

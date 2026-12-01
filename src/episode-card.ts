@@ -62,11 +62,16 @@ export async function createEpisodeCard(
   }
 
   const titleRaw = (data.title || "H-Anime").trim().slice(0, 100);
-  const rightTitleRaw = titleRaw.length > 28 ? titleRaw.slice(0, 27).trimEnd() + "…" : titleRaw;
-  const title = esc(rightTitleRaw);
-  const rightTitleFont = Math.max(28, Math.min(48, 48 - Math.max(0, titleRaw.length - 18) * 0.65));
-  const leftTitleFont = Math.max(25, Math.min(66, 66 - Math.max(0, titleRaw.length - 10) * 1.35));
-  const leftTitle = titleRaw.length > 34 ? titleRaw.slice(0, 33).trimEnd() + "…" : titleRaw;
+  const rightTitleLines = wrapWords(titleRaw, 38, 2);
+  const rightTitleFont = Math.max(25, Math.min(42, 42 - Math.max(0, titleRaw.length - 38) * 0.12));
+  const rightTitleSvg = rightTitleLines.map((line, index) =>
+    \`<text x="552" y="\${132 + index * 34}" font-size="\${rightTitleFont}" font-weight="900" fill="#21103e">\${esc(line)}</text>\`
+  ).join("");
+  const leftTitleLines = wrapWords(titleRaw, 22, 3);
+  const leftTitleFont = Math.max(25, Math.min(34, 34 - Math.max(0, titleRaw.length - 50) * 0.08));
+  const leftTitleSvg = leftTitleLines.map((line, index) =>
+    \`<text x="250" y="\${566 + index * 34}" text-anchor="middle" font-family="Arial,sans-serif" font-size="\${leftTitleFont}" font-weight="900" font-style="italic" fill="#fff" stroke="#e97838" stroke-width="5" paint-order="stroke" letter-spacing="-1">\${esc(line)}</text>\`
+  ).join("");
   const season = esc((data.season || "SEASON 1").toUpperCase().slice(0, 18));
   const episode = esc((data.episode || "EPISODE").toUpperCase().slice(0, 20));
   const synopsisRaw = (data.synopsis || "Episode details unavailable.")
@@ -89,7 +94,7 @@ export async function createEpisodeCard(
   const year = esc(data.year == null ? "" : String(data.year).slice(0, 8));
   const studio = esc((data.studio || "").slice(0, 24));
   const totalEpisodes = esc(data.totalEpisodes == null ? "" : String(data.totalEpisodes).slice(0, 8));
-  const status = esc((data.status || "").slice(0, 18));\n  const rating = data.rating ? data.rating.toFixed(1) + "/10" : "";
+  const status = esc((data.status || "").slice(0, 18));\n  const rating = data.rating ? data.rating.toFixed(1) + "/10" : "";\n  const rating = data.rating ? data.rating.toFixed(1) + "/10" : "";
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
     <defs>
@@ -113,8 +118,8 @@ export async function createEpisodeCard(
       <text x="1000" y="67" font-size="19" font-weight="bold" fill="#171323">HOME</text>
       <text x="1100" y="67" font-size="19" font-weight="bold" fill="#171323">H-ANIME</text>
       <text x="1210" y="67" text-anchor="end" font-size="19" font-weight="bold" fill="#171323">LIBRARY</text>
-      <text x="552" y="145" font-size="${rightTitleFont}" font-weight="900" fill="#21103e">${title}</text>
-      <rect x="552" y="164" width="670" height="5" rx="3" fill="url(#purple)"/>
+      ${rightTitleSvg}
+      <rect x="552" y="174" width="670" height="5" rx="3" fill="url(#purple)"/>
       <rect x="552" y="194" width="190" height="52" rx="26" fill="url(#purple)"/>
       <text x="647" y="228" text-anchor="middle" font-size="21" font-weight="900" fill="#fff">${season}</text>
       <rect x="758" y="190" width="230" height="52" rx="26" fill="#fff" stroke="#6220a8" stroke-width="2"/>

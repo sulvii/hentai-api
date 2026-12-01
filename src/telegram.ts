@@ -403,16 +403,17 @@ function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: s
   const result = [titlePart,synopsisPart,genrePart,sourcePart].filter(Boolean).join("\\n\\n");
   return result.length <= 1024 ? result : titlePart;
 }
-async function uploadEpisode(key: string, requestedBy: number) {
+async function uploadEpisode(key: string, requestedBy: number, forceResend = false) {
   currentMetadata = undefined;
   const mapping = await mappings.findOne({ slug:key });
   const requestedDestination = mapping?.channelId || mainChannel;
   if (!requestedDestination) throw new Error("No destination mapping exists and MAIN_CHANNEL is not configured.");
   const prior = await jobs.findOne({ slug:key });
-  if (prior?.status === "completed") throw new Error("Already uploaded; duplicate prevented.");
+  if (prior?.status === "completed" && !forceResend) throw new Error("Already uploaded; duplicate prevented. Use /resend " + key + " to intentionally post it again.");
   if (prior?.status === "processing") throw new Error("This episode is already being processed.");
   if (prior) {
-    const claim = await jobs.updateOne({ _id:prior._id, status:"failed" }, { $set:{ status:"processing", channelId:requestedDestination, requestedBy, updatedAt:new Date() } });
+    const allowedStatus = forceResend && prior.status === "completed" ? "completed" : "failed";
+    const claim = await jobs.updateOne({ _id:prior._id, status:allowedStatus }, { $set:{ status:"processing", channelId:requestedDestination, requestedBy, updatedAt:new Date(), ...(forceResend ? { resendRequestedAt:new Date() } : {}) } });
     if (claim.modifiedCount !== 1) throw new Error("This episode is already being processed.");
   } else {
     try { await jobs.insertOne({ slug:key, status:"processing", channelId:requestedDestination, requestedBy, createdAt:new Date(), updatedAt:new Date() }); }
@@ -616,6 +617,14 @@ bot!.command("test",async ctx=>{
   await ctx.reply("Resolving provider source, downloading the video, checking its format, and uploading…");
   try { await uploadEpisode(key,ctx.from.id); await ctx.reply("Upload completed successfully."); }
   catch(error) { await ctx.reply("Upload failed: "+String(error).slice(0,700)); }
+});
+bot!.command("resend",async ctx=>{
+  if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
+  const key=ctx.match.trim();
+  if(!key||/\\s/.test(key)||! /^(watchhentai:|hanime:|hh:)/.test(key)) return ctx.reply("Usage: /resend <watchhentai:episode-slug OR hanime:slug OR hh:episode-id>");
+  await ctx.reply("Intentional resend requested. Existing duplicate protection remains enabled for normal uploads.");
+  try { await uploadEpisode(key,ctx.from.id,true); await ctx.reply("Resend completed successfully."); }
+  catch(error) { await ctx.reply("Resend failed: "+String(error).slice(0,700)); }
 });
 bot!.command("setlogchannel",async ctx=>{
   if(!isAdmin(ctx)) return ctx.reply("Not authorized.");

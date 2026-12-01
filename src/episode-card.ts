@@ -61,15 +61,15 @@ export async function createEpisodeCard(
     }
   }
 
-  const titleRaw = (data.title || "H-Anime").trim().slice(0, 72);
+  const titleRaw = (data.title || "H-Anime").trim().slice(0, 100);
   const title = esc(titleRaw);
   const season = esc((data.season || "SEASON 1").toUpperCase().slice(0, 18));
   const episode = esc((data.episode || "EPISODE").toUpperCase().slice(0, 20));
   const synopsisRaw = (data.synopsis || "Episode details unavailable.")
     .replace(/\s+/g, " ").trim().slice(0, 420);
-  const synopsisLines = wrapWords(synopsisRaw, 66, 4);
+  const synopsisLines = wrapWords(synopsisRaw, 64, 3);
   const synopsisSvg = synopsisLines.map((line, index) =>
-    `<text x="552" y="${330 + index * 39}" font-size="25" fill="#17142b">${esc(line)}</text>`
+    `<text x="552" y="${320 + index * 35}" font-size="23" fill="#17142b">${esc(line)}</text>`
   ).join("");
   const genres = (data.genres || []).map(x => x.trim()).filter(Boolean).slice(0, 4);
   const genreWidths = genres.map(g => Math.min(190, Math.max(104, g.length * 13 + 42)));
@@ -78,14 +78,14 @@ export async function createEpisodeCard(
     const w = genreWidths[index];
     const x = genreX;
     genreX += w + 14;
-    return `<rect x="${x}" y="640" width="${w}" height="48" rx="24" fill="#7022b8"/><text x="${x + w / 2}" y="671" text-anchor="middle" font-size="19" font-weight="bold" fill="#fff">${esc(genre.slice(0, 18))}</text>`;
+    return `<rect x="${x}" y="630" width="${w}" height="38" rx="19" fill="#7022b8"/><text x="${x + w / 2}" y="655" text-anchor="middle" font-size="17" font-weight="bold" fill="#fff">${esc(genre.slice(0, 16))}</text>`;
   }).join("");
 
   const episodeNumber = episode.match(/\d+/)?.[0] || episode;
-  const year = esc(String(data.year ?? "—").slice(0, 8));
-  const studio = esc((data.studio || "—").slice(0, 24));
-  const totalEpisodes = esc(String(data.totalEpisodes ?? "—").slice(0, 8));
-  const status = esc((data.status || "—").slice(0, 18));
+  const year = esc(data.year == null ? "" : String(data.year).slice(0, 8));
+  const studio = esc((data.studio || "").slice(0, 24));
+  const totalEpisodes = esc(data.totalEpisodes == null ? "" : String(data.totalEpisodes).slice(0, 8));
+  const status = esc((data.status || "").slice(0, 18));
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
     <defs>
@@ -109,29 +109,29 @@ export async function createEpisodeCard(
       <text x="1000" y="67" font-size="19" font-weight="bold" fill="#171323">HOME</text>
       <text x="1100" y="67" font-size="19" font-weight="bold" fill="#171323">H-ANIME</text>
       <text x="1210" y="67" text-anchor="end" font-size="19" font-weight="bold" fill="#171323">LIBRARY</text>
-      <text x="552" y="170" font-size="65" font-weight="900" fill="#21103e">${title.slice(0, 27)}</text>
-      <rect x="552" y="188" width="670" height="5" rx="3" fill="url(#purple)"/>
-      <rect x="552" y="218" width="190" height="58" rx="29" fill="url(#purple)"/>
-      <text x="647" y="256" text-anchor="middle" font-size="24" font-weight="900" fill="#fff">${season}</text>
-      <rect x="758" y="218" width="230" height="58" rx="29" fill="#fff" stroke="#6220a8" stroke-width="2"/>
-      <text x="873" y="256" text-anchor="middle" font-size="24" font-weight="900" fill="#24133d">${episode}</text>
-      <rect x="1095" y="218" width="125" height="58" rx="29" fill="#fff" stroke="#7622bd" stroke-width="2"/>
-      <text x="1157" y="256" text-anchor="middle" font-size="24" font-weight="900" fill="#7622bd">HD</text>
-      <text x="552" y="314" font-size="27" font-weight="900" fill="#7022b8">Synopsis</text>
+      <text x="552" y="145" font-size="48" font-weight="900" fill="#21103e" textLength="670" lengthAdjust="spacingAndGlyphs">${esc(titleRaw.length > 38 ? titleRaw.slice(0, 37) + "…" : titleRaw)}</text>
+      <rect x="552" y="164" width="670" height="5" rx="3" fill="url(#purple)"/>
+      <rect x="552" y="190" width="190" height="52" rx="26" fill="url(#purple)"/>
+      <text x="647" y="224" text-anchor="middle" font-size="21" font-weight="900" fill="#fff">${season}</text>
+      <rect x="758" y="190" width="230" height="52" rx="26" fill="#fff" stroke="#6220a8" stroke-width="2"/>
+      <text x="873" y="224" text-anchor="middle" font-size="21" font-weight="900" fill="#24133d">${episode}</text>
+      <rect x="1095" y="190" width="125" height="52" rx="26" fill="#fff" stroke="#7622bd" stroke-width="2"/>
+      <text x="1157" y="224" text-anchor="middle" font-size="22" font-weight="900" fill="#7622bd">HD</text>
+      <text x="552" y="286" font-size="24" font-weight="900" fill="#7022b8">Synopsis</text>
       ${synopsisSvg}
-      <rect x="552" y="472" width="280" height="58" rx="29" fill="url(#purple)"/>
-      <text x="692" y="510" text-anchor="middle" font-size="25" font-weight="900" fill="#fff">▶  WATCH NOW</text>
-      <circle cx="880" cy="501" r="29" fill="#fff" stroke="#7022b8" stroke-width="2"/>
-      <text x="880" y="512" text-anchor="middle" font-size="31" fill="#7022b8">☆</text>
-      <rect x="535" y="553" width="690" height="70" rx="16" fill="#f0e9fb" stroke="#e0d3f1"/>
-      <line x1="705" y1="566" x2="705" y2="610" stroke="#c8b5dc"/>
-      <line x1="895" y1="566" x2="895" y2="610" stroke="#c8b5dc"/>
-      <line x1="1065" y1="566" x2="1065" y2="610" stroke="#c8b5dc"/>
-      <text x="560" y="581" font-size="16" fill="#5e5270">YEAR</text><text x="560" y="607" font-size="20" font-weight="bold" fill="#171323">${year}</text>
+      <rect x="552" y="420" width="280" height="54" rx="27" fill="url(#purple)"/>
+      <text x="692" y="455" text-anchor="middle" font-size="23" font-weight="900" fill="#fff">▶  WATCH NOW</text>
+      <circle cx="880" cy="447" r="27" fill="#fff" stroke="#7022b8" stroke-width="2"/>
+      <text x="880" y="457" text-anchor="middle" font-size="29" fill="#7022b8">☆</text>
+      <rect x="535" y="495" width="690" height="76" rx="16" fill="#f0e9fb" stroke="#e0d3f1"/>
+      <line x1="705" y1="506" x2="705" y2="560" stroke="#c8b5dc"/>
+      <line x1="895" y1="506" x2="895" y2="560" stroke="#c8b5dc"/>
+      <line x1="1065" y1="506" x2="1065" y2="560" stroke="#c8b5dc"/>
+      <text x="560" y="526" font-size="16" fill="#5e5270">YEAR</text><text x="560" y="553" font-size="20" font-weight="bold" fill="#171323">${year}</text>
       <text x="725" y="581" font-size="16" fill="#5e5270">STUDIO</text><text x="725" y="607" font-size="18" font-weight="bold" fill="#171323">${studio.slice(0, 17)}</text>
       <text x="915" y="581" font-size="16" fill="#5e5270">EPISODES</text><text x="915" y="607" font-size="20" font-weight="bold" fill="#171323">${totalEpisodes}</text>
       <text x="1085" y="581" font-size="16" fill="#5e5270">STATUS</text><text x="1085" y="607" font-size="18" font-weight="bold" fill="#171323">${status}</text>
-      <text x="552" y="642" font-size="24" font-weight="900" fill="#7022b8">◆  Genres</text>
+      <text x="552" y="610" font-size="22" font-weight="900" fill="#7022b8">◆  Genres</text>
       ${genreSvg}
     </g>
   </svg>`;

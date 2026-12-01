@@ -656,7 +656,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
         const cardPath = join(video.dir, "episode-card.jpg");
         let hasVideoThumbnail = false;
         try {
-          await createEpisodeCard({ title:metadata?.title || resolved.title, synopsis:metadata?.synopsis, genres:metadata?.genres, poster:metadata?.poster || metadata?.thumbnail, episode:metadata?.episodeTitle || "EPISODE", year:metadata?.year, studio:metadata?.studio, totalEpisodes:metadata?.totalEpisodes, status:metadata?.status }, cardPath, thumbnailPath);
+          await createEpisodeCard({ title:metadata?.title || resolved.title, synopsis:metadata?.synopsis, genres:metadata?.genres, poster:metadata?.poster || metadata?.thumbnail, episode:"Episode " + getEpisodeNumber(key), year:metadata?.year, studio:metadata?.studio, totalEpisodes:metadata?.totalEpisodes, status:metadata?.status, rating:metadata?.rating }, cardPath, thumbnailPath);
           hasVideoThumbnail = true;
           await log(key,"landscape_episode_card_generated",{ width:1280, height:720, thumbnailBytes:(await stat(thumbnailPath)).size });
         } catch(cardError) {

@@ -181,6 +181,46 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
   }
   throw new Error("Provider key required. Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
 }
+async function findExternalSynopsis(title: string): Promise<string> {
+  const normalize = (value: string) => value.toLowerCase().normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const target = normalize(title);
+  if (!target) return "";
+  // Synopsis-only fallback: never replace MAL poster, title, rating or other metadata.
+  try {
+    const matches = await watchHentai.search(title);
+    const best = matches.find(item => {
+      const candidate = normalize(item.title);
+      return candidate === target || candidate.includes(target) || target.includes(candidate);
+    });
+    if (best) {
+      const series = await watchHentai.series(best.slug);
+      if (series.synopsis?.trim()) {
+        console.info("[synopsis] using WatchHentai fallback", { title: best.title });
+        return series.synopsis.trim();
+      }
+    }
+  } catch (error) {
+    console.warn("[synopsis] WatchHentai fallback unavailable:", String(error));
+  }
+  try {
+    const matches = await haven.fetchSearchResult(title);
+    const best = matches.find(item => {
+      const candidate = normalize(item.title + " " + (item.alternative || ""));
+      return candidate === target || candidate.includes(target) || target.includes(candidate);
+    });
+    if (best?.id) {
+      const info = await haven.fetchInfo(best.id);
+      if (info.summary?.trim()) {
+        console.info("[synopsis] using HentaiHaven fallback", { title: best.title });
+        return info.summary.trim();
+      }
+    }
+  } catch (error) {
+    console.warn("[synopsis] HentaiHaven fallback unavailable:", String(error));
+  }
+  return "";
+}
+
 async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): Promise<void> {
   const clientId = (process.env.MAL_CLIENT_ID || process.env.MYANIMELIST_CLIENT_ID || process.env.MAL_API_CLIENT_ID || "").trim();
   const existing = currentMetadata || { title: fallbackTitle };
@@ -238,6 +278,10 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
   } catch (error) {
     // MAL is optional: metadata failure must never stop a valid video upload.
     console.warn("[mal] lookup failed; continuing with provider metadata:", String(error));
+  }
+  if (!(currentMetadata?.synopsis || "").trim()) {
+    const externalSynopsis = await findExternalSynopsis(currentMetadata?.title || providerTitle || fallbackTitle);
+    if (externalSynopsis) currentMetadata = { ...(currentMetadata || { title: fallbackTitle }), synopsis: externalSynopsis };
   }
 }
 async function createVideoThumbnail(videoFile: string, outputFile: string): Promise<boolean> {
@@ -588,7 +632,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
             });
           };
           try {
-            const caption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n");
+            const caption = (metadata?.title || resolved.title).trim() + " Episode " + getEpisodeNumber(key) + " [Hanime]\\n[Join: @Ongoing_Anime_Time]";
             let sentMessage: any;
             if (fileInfo.size > cloudBotApiLimitBytes && (process.env.TELEGRAM_USER_SESSION || "").trim()) {
               // Large files use the separate admin account over MTProto; preserve the original HD file.

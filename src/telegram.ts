@@ -389,18 +389,26 @@ async function downloadConvert(source: MediaSource, referer: string) {
   }
 }
 function escapeHtml(value: string): string { return value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
+function escapeHtmlLimit(value: string, maxLength: number): string {
+  let result = "";
+  for (const char of value) {
+    const encoded = escapeHtml(char);
+    if (result.length + encoded.length > maxLength) break;
+    result += encoded;
+  }
+  return result;
+}
 function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: string): string {
-  const title = metadata?.title || fallbackTitle;
-  const synopsis = (metadata?.synopsis || "").replace(/\\s+/g," ").trim();
+  const titlePart = "<b>" + escapeHtmlLimit(metadata?.title || fallbackTitle, 180) + "</b>";
+  const synopsis = (metadata?.synopsis || "").replace(/\s+/g," ").trim();
   const genres = (metadata?.genres || []).join(", ");
+  const genrePart = genres ? "<b>Genres:</b> " + escapeHtmlLimit(genres, 220) : "";
   const source = metadata?.sourceUrl || "";
-  const titlePart = "<b>" + escapeHtml(title.slice(0,160)) + "</b>";
-  const genrePart = genres ? "<b>Genres:</b> " + escapeHtml(genres.slice(0,220)) : "";
-  const sourcePart = source && /^https:\\/\\//i.test(source) ? '<a href="' + escapeHtml(source) + '">Source</a>' : "";
-  const fixed = [titlePart,genrePart,sourcePart].filter(Boolean);
-  const budget = Math.max(0, 980 - fixed.join("\\n\\n").length - 32);
-  const synopsisPart = synopsis ? "<blockquote>" + escapeHtml(synopsis.slice(0,budget)) + (synopsis.length > budget ? "…" : "") + "</blockquote>" : "";
-  const result = [titlePart,synopsisPart,genrePart,sourcePart].filter(Boolean).join("\\n\\n");
+  const sourcePart = source && /^https:\/\//i.test(source) ? '<a href="' + escapeHtml(source) + '">Source</a>' : "";
+  const fixedLength = [titlePart,genrePart,sourcePart].filter(Boolean).join("\n\n").length;
+  const synopsisBudget = Math.max(0, 970 - fixedLength - 32);
+  const synopsisPart = synopsis ? "<blockquote>" + escapeHtmlLimit(synopsis, synopsisBudget) + (synopsis.length > synopsisBudget ? "…" : "") + "</blockquote>" : "";
+  const result = [titlePart,synopsisPart,genrePart,sourcePart].filter(Boolean).join("\n\n");
   return result.length <= 1024 ? result : titlePart;
 }
 async function uploadEpisode(key: string, requestedBy: number, forceResend = false) {
@@ -589,13 +597,19 @@ bot!.command("whseries",async ctx=>{
   if(!slug || !/^[a-zA-Z0-9-]+$/.test(slug)) return ctx.reply("Usage: /whseries <series-slug>");
   try {
     const series=await watchHentai.series(slug);
-    const episodes=series.episodes.slice(0,30).map(ep=>`${ep.number}. ${ep.title}\n/test watchhentai:${ep.slug}`);
-    const photoCaption=[`<b>${escapeHtml(series.title)}</b>`,series.synopsis ? escapeHtml(series.synopsis.replace(/\\s+/g," ").trim().slice(0,650)) : "",series.genres.length ? "<b>Genres:</b> "+escapeHtml(series.genres.join(", ").slice(0,200)) : "",`<b>Episodes:</b> ${series.episodes.length}`].filter(Boolean).join("\\n\\n").slice(0,980);
-    if(series.poster && /^https:\\/\\//i.test(series.poster)) await ctx.replyWithPhoto(series.poster,{caption:photoCaption,parse_mode:"HTML"});
+    const episodes=series.episodes.slice(0,30).map(ep=>String(ep.number)+". "+ep.title+"\n/test watchhentai:"+ep.slug);
+    const photoCaption=[
+      "<b>"+escapeHtmlLimit(series.title,150)+"</b>",
+      series.synopsis ? escapeHtmlLimit(series.synopsis.replace(/\s+/g," ").trim(),420) : "",
+      series.genres.length ? "<b>Genres:</b> "+escapeHtmlLimit(series.genres.join(", "),150) : "",
+      "<b>Episodes:</b> "+series.episodes.length
+    ].filter(Boolean).join("\n\n");
+    if(series.poster && /^https:\/\//i.test(series.poster)) await ctx.replyWithPhoto(series.poster,{caption:photoCaption,parse_mode:"HTML"});
     else await ctx.reply(photoCaption,{parse_mode:"HTML"});
+    // Episode commands are separate messages, never appended to the photo caption.
     const episodeLines=episodes.length ? episodes : ["No episode links were returned by the provider."];
     let chunk="";
-    for(const line of episodeLines){const next=chunk ? chunk+"\\n\\n"+line : line;if(next.length>3500 && chunk){await ctx.reply(chunk);chunk=line;}else chunk=next;}
+    for(const line of episodeLines){const next=chunk ? chunk+"\n\n"+line : line;if(next.length>3500 && chunk){await ctx.reply(chunk);chunk=line;}else chunk=next;}
     if(chunk) await ctx.reply(chunk);
   } catch(error) { return ctx.reply("WatchHentai series lookup failed: "+String(error).slice(0,500)); }
 });

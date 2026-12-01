@@ -94,7 +94,7 @@ export async function createEpisodeCard(
   const year = esc(data.year == null ? "" : String(data.year).slice(0, 8));
   const studio = esc((data.studio || "").slice(0, 24));
   const totalEpisodes = esc(data.totalEpisodes == null ? "" : String(data.totalEpisodes).slice(0, 8));
-  const status = esc((data.status || "").slice(0, 18));\n  const rating = data.rating ? data.rating.toFixed(1) + "/10" : "";\n  const rating = data.rating ? data.rating.toFixed(1) + "/10" : "";
+  const status = esc((data.status || "").slice(0, 18));
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
     <defs>
@@ -122,8 +122,8 @@ export async function createEpisodeCard(
       <rect x="552" y="174" width="670" height="5" rx="3" fill="url(#purple)"/>
       <rect x="552" y="194" width="190" height="52" rx="26" fill="url(#purple)"/>
       <text x="647" y="228" text-anchor="middle" font-size="21" font-weight="900" fill="#fff">${season}</text>
-      <rect x="758" y="190" width="230" height="52" rx="26" fill="#fff" stroke="#6220a8" stroke-width="2"/>
-      <text x="873" y="224" text-anchor="middle" font-size="21" font-weight="900" fill="#24133d">${episode}</text>
+      <rect x="758" y="194" width="230" height="52" rx="26" fill="#fff" stroke="#6220a8" stroke-width="2"/>
+      <text x="873" y="228" text-anchor="middle" font-size="21" font-weight="900" fill="#24133d">${episode}</text>
       <rect x="1095" y="190" width="125" height="52" rx="26" fill="#fff" stroke="#7622bd" stroke-width="2"/>
       <text x="1157" y="224" text-anchor="middle" font-size="22" font-weight="900" fill="#7622bd">HD</text>
       <text x="552" y="286" font-size="24" font-weight="900" fill="#7022b8">Synopsis</text>

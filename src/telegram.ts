@@ -13,6 +13,7 @@ import Hanime from "./providers/hanime";
 import { HentaiHaven } from "./providers/hentai-haven";
 import { WatchHentai } from "./providers/watchhentai";
 import { sendLargeVideoWithUserSession } from "./mtproto-uploader";
+import { createEpisodeCard } from "./episode-card";
 
 console.log("[worker] boot", { node: process.version, platform: process.platform });
 process.on("uncaughtException", error => { console.error("[worker] uncaught exception:", error); process.exit(1); });
@@ -202,6 +203,16 @@ async function createVideoThumbnail(videoFile: string, outputFile: string): Prom
     await rm(outputFile,{force:true});
     return false;
   }
+}
+async function remuxToMkv(input: string, dir: string): Promise<{file:string;size:number}> {
+  if (!ffmpegPath) throw new Error("FFmpeg is required to create a real MKV container.");
+  const output = join(dir, "episode.mkv");
+  await runFfmpeg(["-hide_banner","-nostdin","-y","-loglevel","warning","-i",input,"-map","0:v:0","-map","0:a?","-map","0:s?","-c","copy","-max_muxing_queue_size","1024",output]);
+  const info = await stat(output);
+  if (info.size < 1024*1024 || info.size > maxBytes) throw new Error("MKV output is invalid or exceeds TELEGRAM_MAX_VIDEO_BYTES: "+info.size);
+  const handle = await open(output,"r"); const header = Buffer.alloc(4); await handle.read(header,0,4,0); await handle.close();
+  if (header.toString("hex") !== "1a45dfa3") throw new Error("FFmpeg output is not a valid Matroska container.");
+  return {file:output,size:info.size};
 }
 async function probeDurationSeconds(file: string): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -407,25 +418,35 @@ async function uploadEpisode(key: string, requestedBy: number) {
         let destination = requestedDestination;
         const metadata = currentMetadata;
         const thumbnailPath = join(video.dir, "telegram-thumbnail.jpg");
-        const hasVideoThumbnail = await createVideoThumbnail(video.file, thumbnailPath);
-        if (hasVideoThumbnail) await log(key,"video_thumbnail_generated",{ bytes:(await stat(thumbnailPath)).size, width:320 });
+        const cardPath = join(video.dir, "episode-card.jpg");
+        let hasVideoThumbnail = false;
+        try {
+          await createEpisodeCard({ title:metadata?.title || resolved.title, synopsis:metadata?.synopsis, genres:metadata?.genres, poster:metadata?.poster || metadata?.thumbnail, episode:metadata?.episodeTitle || "EPISODE" }, cardPath, thumbnailPath);
+          hasVideoThumbnail = true;
+          await log(key,"landscape_episode_card_generated",{ width:1280, height:720, thumbnailBytes:(await stat(thumbnailPath)).size });
+        } catch(cardError) {
+          console.warn("[worker] landscape card generation failed; using video frame thumbnail:",String(cardError));
+          hasVideoThumbnail = await createVideoThumbnail(video.file, thumbnailPath);
+        }
         const stickerId = process.env.PRIORITY_STICKER_ID || process.env.STICKER_ID || "";
         const infoCaption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.synopsis ? `<blockquote>${escapeHtml(metadata.synopsis).slice(0,1800)}</blockquote>` : "", metadata?.genres?.length ? `<b>Genres:</b> ${escapeHtml(metadata.genres.join(", "))}` : "", metadata?.sourceUrl ? `<a href="${metadata.sourceUrl}">Source</a>` : ""].filter(Boolean).join("\n\n").slice(0,1024);
-        if (metadata?.poster && /^https:\/\//i.test(metadata.poster)) {
+        if (hasVideoThumbnail) {
           try {
-            await bot!.api.sendPhoto(destination, metadata.poster, { caption: infoCaption, parse_mode: "HTML" });
+            await bot!.api.sendPhoto(destination, new InputFile(cardPath), { caption: infoCaption, parse_mode: "HTML" });
           } catch (photoError) {
             if (mainChannel && mainChannel !== destination) {
               destination = mainChannel;
-              await bot!.api.sendPhoto(destination, metadata.poster, { caption: infoCaption, parse_mode: "HTML" });
+              await bot!.api.sendPhoto(destination, new InputFile(cardPath), { caption: infoCaption, parse_mode: "HTML" });
             } else throw photoError;
           }
         } else if (mainChannel && destination !== mainChannel) {
           // Keep the mapped destination unless it is unavailable; poster is optional.
         }
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional priority sticker failed:", String(e)); } }
-        let uploadFile = video.file;
-        let uploadBytes = video.size;
+        const mkv = await remuxToMkv(video.file, video.dir);
+        await log(key,"video_remuxed_to_mkv",{ bytes:mkv.size, qualityPreserved:true });
+        let uploadFile = mkv.file;
+        let uploadBytes = mkv.size;
         const sendVideoTo = async (chatId: string, file: string) => {
           const fileInfo = await stat(file);
           const configuredLog = await settings.findOne({ key: "log_channel" }).catch(() => null);
@@ -462,11 +483,12 @@ async function uploadEpisode(key: string, requestedBy: number) {
               sentMessage = await sendLargeVideoWithUserSession({
                 chatId, file, caption,
                 thumbnail: hasVideoThumbnail ? thumbnailPath : undefined,
+                forceDocument: true,
                 onProgress: updateProgress,
               });
             } else {
-              sentMessage = await bot!.api.sendVideo(chatId, new InputFile(uploadStreamWithProgress(file, fileInfo.size, updateProgress), basename(file)), {
-                caption, parse_mode: "HTML", supports_streaming: true,
+              sentMessage = await bot!.api.sendDocument(chatId, new InputFile(uploadStreamWithProgress(file, fileInfo.size, updateProgress), basename(file)), {
+                caption, parse_mode: "HTML",
                 ...(hasVideoThumbnail ? { thumbnail: new InputFile(thumbnailPath) } : {}),
               });
             }

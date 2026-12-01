@@ -89,7 +89,7 @@ export async function createEpisodeCard(
   const year = esc(data.year == null ? "" : String(data.year).slice(0, 8));
   const studio = esc((data.studio || "").slice(0, 24));
   const totalEpisodes = esc(data.totalEpisodes == null ? "" : String(data.totalEpisodes).slice(0, 8));
-  const status = esc((data.status || "").slice(0, 18));
+  const status = esc((data.status || "").slice(0, 18));\n  const rating = data.rating ? data.rating.toFixed(1) + "/10" : "";
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
     <defs>
@@ -104,7 +104,7 @@ export async function createEpisodeCard(
     <text x="62" y="64" font-family="Arial,sans-serif" font-size="29" font-weight="900" fill="#fff">H-ANIME</text>
     <text x="190" y="64" font-family="Arial,sans-serif" font-size="25" font-weight="900" fill="#f04b9b">STREAM</text>
     <rect x="0" y="520" width="500" height="200" fill="url(#shade)"/>
-    <text x="250" y="630" text-anchor="middle" font-family="Arial,sans-serif" font-size="${leftTitleFont}" font-weight="900" font-style="italic" fill="#fff" stroke="#e97838" stroke-width="5" paint-order="stroke" letter-spacing="-1">${esc(leftTitle)}</text>
+    ${leftTitleSvg}
     <rect x="42" y="652" width="416" height="50" rx="8" fill="#100d18" opacity=".72"/>
     <text x="250" y="686" text-anchor="middle" font-family="Arial,sans-serif" font-size="25" font-weight="900" fill="#fff">${season} <tspan fill="#ed55a0">•</tspan> <tspan fill="#ed55a0">${episode}</tspan></text>
 
@@ -115,8 +115,8 @@ export async function createEpisodeCard(
       <text x="1210" y="67" text-anchor="end" font-size="19" font-weight="bold" fill="#171323">LIBRARY</text>
       <text x="552" y="145" font-size="${rightTitleFont}" font-weight="900" fill="#21103e">${title}</text>
       <rect x="552" y="164" width="670" height="5" rx="3" fill="url(#purple)"/>
-      <rect x="552" y="190" width="190" height="52" rx="26" fill="url(#purple)"/>
-      <text x="647" y="224" text-anchor="middle" font-size="21" font-weight="900" fill="#fff">${season}</text>
+      <rect x="552" y="194" width="190" height="52" rx="26" fill="url(#purple)"/>
+      <text x="647" y="228" text-anchor="middle" font-size="21" font-weight="900" fill="#fff">${season}</text>
       <rect x="758" y="190" width="230" height="52" rx="26" fill="#fff" stroke="#6220a8" stroke-width="2"/>
       <text x="873" y="224" text-anchor="middle" font-size="21" font-weight="900" fill="#24133d">${episode}</text>
       <rect x="1095" y="190" width="125" height="52" rx="26" fill="#fff" stroke="#7622bd" stroke-width="2"/>
@@ -134,7 +134,7 @@ export async function createEpisodeCard(
       <text x="560" y="526" font-size="16" fill="#5e5270">YEAR</text><text x="560" y="553" font-size="20" font-weight="bold" fill="#171323">${year || "—"}</text>
       <text x="725" y="526" font-size="16" fill="#5e5270">STUDIO</text><text x="725" y="553" font-size="18" font-weight="bold" fill="#171323">${studio.slice(0, 17) || "—"}</text>
       <text x="915" y="526" font-size="16" fill="#5e5270">EPISODES</text><text x="915" y="553" font-size="20" font-weight="bold" fill="#171323">${totalEpisodes || "—"}</text>
-      <text x="1085" y="526" font-size="16" fill="#5e5270">STATUS</text><text x="1085" y="553" font-size="18" font-weight="bold" fill="#171323">${status || "—"}</text>
+      <text x="1085" y="526" font-size="16" fill="#5e5270">STATUS</text><text x="1085" y="553" font-size="18" font-weight="bold" fill="#171323">${status || "—"}</text>\n      <text x="552" y="590" font-size="16" font-weight="bold" fill="#5e5270">${rating ? "RATING " + rating : ""}</text>
       <text x="552" y="610" font-size="22" font-weight="900" fill="#7022b8">◆  Genres</text>
       ${genreSvg}
     </g>

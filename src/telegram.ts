@@ -279,7 +279,7 @@ async function probeVideoQuality(file: string): Promise<string> {
     child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-16000); });
     child.on("error", () => resolve("HD"));
     child.on("close", () => {
-      const match = stderr.match(/Video:.*?(\\d{3,4})x(\\d{3,4})/s);
+      const match = stderr.match(/Video:.*?(\d{3,4})x(\d{3,4})/s);
       const height = match ? Number(match[2]) : 0;
       resolve(height >= 2000 ? "2160p" : height >= 1000 ? "1080p" : height >= 700 ? "720p" : height >= 450 ? "480p" : height >= 300 ? "360p" : "HD");
     });

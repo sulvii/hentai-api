@@ -461,9 +461,14 @@ function escapeHtmlLimit(value: string, maxLength: number): string {
   }
   return result;
 }
+function getEpisodeNumber(value: string): string {
+  const explicitId = value.match(/(?:^|[-_ ])id[-_ ]?(\d+)(?:$|[-_ ])/i)?.[1];
+  const episode = value.match(/episode[-_ ]?(\d+)/i)?.[1];
+  return (explicitId || episode || "01").padStart(2, "0");
+}
 function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: string, episodeLabel: string): string {
   const title = metadata?.title || fallbackTitle;
-  const episodeNumber = episodeLabel.match(/\d+/)?.[0] || "01";
+  const episodeNumber = getEpisodeNumber(episodeLabel);
   const seasonNumber = episodeLabel.match(/season[-_ ]?(\d+)/i)?.[1] || "1";
   const details = [
     "<b>Season:</b> Season " + seasonNumber,
@@ -488,9 +493,8 @@ function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: s
 function safeFilePart(value: string): string {
   return value.replace(/[\\/:*?"<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 180);
 }
-function episodeFileName(title: string, sourceLabel: string, key: string): string {
-  const episode = key.match(/episode[-_ ]?(\d+)/i)?.[1] || "01";
-  return safeFilePart(title) + " Episode " + episode.padStart(2, "0") + ".mkv";
+function episodeFileName(title: string, key: string): string {
+  return safeFilePart(title) + " Episode " + getEpisodeNumber(key) + ".mkv";
 }
 async function uploadEpisode(key: string, requestedBy: number, forceResend = false) {
   currentMetadata = undefined;
@@ -551,7 +555,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
         const mkv = await remuxToMkv(video.file, video.dir);
         await log(key,"video_remuxed_to_mkv",{ bytes:mkv.size, qualityPreserved:true });
         const actualQuality = await probeVideoQuality(video.file);
-        const namedMkv = join(video.dir, episodeFileName(metadata?.title || resolved.title, actualQuality, key));
+        const namedMkv = join(video.dir, episodeFileName(metadata?.title || resolved.title, key));
         await rename(mkv.file, namedMkv);
         let uploadFile = namedMkv;
         let uploadBytes = mkv.size;

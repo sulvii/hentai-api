@@ -472,9 +472,8 @@ function escapeHtmlLimit(value: string, maxLength: number): string {
 function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: string, episodeLabel: string): string {
   const title = metadata?.title || fallbackTitle;
   const episodeNumber = episodeLabel.match(/\d+/)?.[0] || "01";
-  const seasonLine = "<b>Season:</b> Season 1";
   const details = [
-    seasonLine,
+    "<b>Season:</b> Season 1",
     "<b>Episode:</b> " + episodeNumber,
     "<b>Type:</b> " + escapeHtml(metadata?.type || "OVA"),
     metadata?.genres?.length ? "<b>Genres:</b> " + escapeHtml(metadata.genres.join(", ")) : "",
@@ -483,22 +482,17 @@ function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: s
     metadata?.totalEpisodes ? "<b>Episodes:</b> " + metadata.totalEpisodes : "",
     metadata?.studio ? "<b>Studio:</b> " + escapeHtml(metadata.studio) : "",
   ].filter(Boolean).join("\n");
-  const synopsis = (metadata?.synopsis || "").replace(/\s+/g, " ").trim();
-  const synopsisPart = synopsis
-    ? "<blockquote expandable><b>Synopsis:</b> " + escapeHtmlLimit(synopsis, 2200) + "</blockquote>"
-    : "";
+  const titlePart = "<b>❝ " + escapeHtmlLimit(title, 180) + " ❞</b>";
   const divider = "━━━━━━━━━━━━━━━━━━";
   const source = metadata?.sourceUrl || "";
   const sourcePart = source && /^https:\/\//i.test(source) ? '<a href="' + escapeHtml(source) + '">Source</a>' : "";
-  const result = [
-    "<b>❝ " + escapeHtmlLimit(title, 180) + " ❞</b>",
-    divider,
-    details,
-    divider,
-    synopsisPart,
-    sourcePart,
-  ].filter(Boolean).join("\n\n");
-  return result.slice(0, 1024);
+  const synopsis = (metadata?.synopsis || "").replace(/\s+/g, " ").trim();
+  const fixed = [titlePart, divider, details, divider, sourcePart].filter(Boolean).join("\n\n");
+  const synopsisBudget = Math.max(0, 1024 - fixed.length - 45);
+  const synopsisPart = synopsis && synopsisBudget > 40
+    ? "<blockquote expandable><b>Synopsis:</b> " + escapeHtmlLimit(synopsis, synopsisBudget) + "</blockquote>"
+    : "";
+  return [titlePart, divider, details, divider, synopsisPart, sourcePart].filter(Boolean).join("\n\n");
 }
 function safeFilePart(value: string): string {
   return value.replace(/[\\/:*?"<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 100);

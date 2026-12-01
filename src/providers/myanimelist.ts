@@ -10,8 +10,8 @@ export type MALAnimeMetadata = {
 };
 
 function normalize(value: string): string {
-  return value.toLowerCase().normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, " ").trim().replace(/\\s+/g, " ");
+  return value.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
 }
 
 function similarity(a: string, b: string): number {
@@ -83,13 +83,13 @@ export class MyAnimeList {
     const poster = String(anime.main_picture?.large || anime.main_picture?.medium || "");
     return {
       title: String(anime.title || best.title || clean),
-      synopsis: String(anime.synopsis || "").replace(/\\s+/g, " ").trim(),
+      synopsis: String(anime.synopsis || "").replace(/\s+/g, " ").trim(),
       poster,
       genres,
       ...(Number.isFinite(startYear) && startYear > 1900 ? { year: startYear } : {}),
       ...(studios.length ? { studio: studios.slice(0, 2).join(", ") } : {}),
       ...(Number(anime.num_episodes) > 0 ? { totalEpisodes: Number(anime.num_episodes) } : {}),
-      ...(anime.status ? { status: String(anime.status).replace(/_/g, " ").replace(/\\b\\w/g, (x: string) => x.toUpperCase()) } : {}),
+      ...(anime.status ? { status: String(anime.status).replace(/_/g, " ").replace(/\b\w/g, (x: string) => x.toUpperCase()) } : {}),
     };
   }
 }

@@ -62,7 +62,8 @@ export async function createEpisodeCard(
   }
 
   const titleRaw = (data.title || "H-Anime").trim().slice(0, 100);
-  const title = esc(titleRaw);
+  const rightTitleRaw = titleRaw.length > 28 ? titleRaw.slice(0, 27).trimEnd() + "…" : titleRaw;
+  const title = esc(rightTitleRaw);
   const rightTitleFont = Math.max(28, Math.min(48, 48 - Math.max(0, titleRaw.length - 18) * 0.65));
   const leftTitleFont = Math.max(25, Math.min(66, 66 - Math.max(0, titleRaw.length - 10) * 1.35));
   const leftTitle = titleRaw.length > 34 ? titleRaw.slice(0, 33).trimEnd() + "…" : titleRaw;

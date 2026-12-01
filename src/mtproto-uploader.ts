@@ -79,13 +79,14 @@ export async function sendLargeVideoWithUserSession(args: {
   caption: string;
   thumbnail?: string;
   onProgress: (current: number, total: number) => void;
+  forceDocument?: boolean;
 }) {
   const task = uploadQueue.then(async () => {
     const client = await getUserUploader();
     const entity = await client.getInputEntity(args.chatId);
     return client.sendFile(entity, {
       file: args.file, caption: args.caption, parseMode: "html",
-      supportsStreaming: true, workers: 1,
+      supportsStreaming: !args.forceDocument, forceDocument: Boolean(args.forceDocument), workers: 1,
       ...(args.thumbnail ? { thumb: args.thumbnail } : {}),
       progressCallback: (sent: number, total: number) => args.onProgress(Number(sent) || 0, Number(total) || 0),
     });

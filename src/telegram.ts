@@ -206,7 +206,7 @@ async function enrichMetadataFromMAL(fallbackTitle: string): Promise<void> {
     }
     currentMetadata = {
       ...existing,
-      title: existing.title && existing.title.length > 3 ? existing.title : result.title,
+      title: result.title,
       synopsis: existing.synopsis || result.synopsis,
       poster: existing.poster || result.poster,
       thumbnail: existing.thumbnail || result.poster,
@@ -632,10 +632,10 @@ bot!.command("whseries",async ctx=>{
     const episodes=series.episodes.slice(0,30).map(ep=>String(ep.number)+". "+ep.title+"\n/test watchhentai:"+ep.slug);
     const photoCaption=[
       "<b>"+escapeHtmlLimit(series.title,150)+"</b>",
-      series.synopsis ? escapeHtmlLimit(series.synopsis.replace(/\s+/g," ").trim(),420) : "",
-      series.genres.length ? "<b>Genres:</b> "+escapeHtmlLimit(series.genres.join(", "),150) : "",
+      series.synopsis ? escapeHtmlLimit(series.synopsis.replace(/\s+/g," ").trim(),360) : "",
+      series.genres.length ? "<b>Genres:</b> "+escapeHtmlLimit(series.genres.join(", "),120) : "",
       "<b>Episodes:</b> "+series.episodes.length
-    ].filter(Boolean).join("\n\n");
+    ].filter(Boolean).join("\n\n").slice(0,950);
     if(series.poster && /^https:\/\//i.test(series.poster)) await ctx.replyWithPhoto(series.poster,{caption:photoCaption,parse_mode:"HTML"});
     else await ctx.reply(photoCaption,{parse_mode:"HTML"});
     // Episode commands are separate messages, never appended to the photo caption.

@@ -7,6 +7,8 @@ export type MALAnimeMetadata = {
   studio?: string;
   totalEpisodes?: number;
   status?: string;
+  type?: string;
+  rating?: number;
 };
 
 function normalize(value: string): string {
@@ -77,7 +79,7 @@ export class MyAnimeList {
     }
 
     const detailUrl = new URL("https://api.myanimelist.net/v2/anime/" + best.id);
-    detailUrl.searchParams.set("fields", "id,title,main_picture,synopsis,genres,start_date,num_episodes,status,studios,alternative_titles,mean");
+    detailUrl.searchParams.set("fields", "id,title,main_picture,synopsis,genres,start_date,num_episodes,status,studios,alternative_titles,mean,media_type");
     const detailResponse = await fetch(detailUrl, {
       headers: { "X-MAL-CLIENT-ID": this.clientId, "Accept": "application/json" },
       signal: AbortSignal.timeout(15000),
@@ -120,6 +122,8 @@ export class MyAnimeList {
       ...(studios.length ? { studio: studios.slice(0, 2).join(", ") } : {}),
       ...(Number(anime.num_episodes) > 0 ? { totalEpisodes: Number(anime.num_episodes) } : {}),
       ...(anime.status ? { status: String(anime.status).replace(/_/g, " ").replace(/\\b\\w/g, (x: string) => x.toUpperCase()) } : {}),
+      ...(anime.media_type ? { type: String(anime.media_type).toUpperCase() } : {}),
+      ...(Number(anime.mean) > 0 ? { rating: Number(anime.mean) } : {}),
     };
   }
 }

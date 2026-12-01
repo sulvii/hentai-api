@@ -62,13 +62,13 @@ export async function createEpisodeCard(
   }
 
   const titleRaw = (data.title || "H-Anime").trim().slice(0, 100);
-  const rightTitleLines = wrapWords(titleRaw, 38, 2);
-  const rightTitleFont = Math.max(25, Math.min(42, 42 - Math.max(0, titleRaw.length - 38) * 0.12));
+  const rightTitleLines = wrapWords(titleRaw, 40, 3);
+  const rightTitleFont = Math.max(25, Math.min(38, 38 - Math.max(0, titleRaw.length - 40) * 0.08));
   const rightTitleSvg = rightTitleLines.map((line, index) =>
-    '<text x="552" y="' + (132 + index * 34) + '" font-size="' + rightTitleFont + '" font-weight="900" fill="#21103e">' + esc(line) + '</text>'
+    '<text x="552" y="' + (112 + index * 30) + '" font-size="' + rightTitleFont + '" font-weight="900" fill="#21103e">' + esc(line) + '</text>'
   ).join("");
-  const leftTitleLines = wrapWords(titleRaw, 22, 3);
-  const leftTitleFont = Math.max(25, Math.min(34, 34 - Math.max(0, titleRaw.length - 50) * 0.08));
+  const leftTitleLines = wrapWords(titleRaw, 34, 3);
+  const leftTitleFont = Math.max(20, Math.min(32, 32 - Math.max(0, titleRaw.length - 65) * 0.10));
   const leftTitleSvg = leftTitleLines.map((line, index) =>
     '<text x="250" y="' + (566 + index * 34) + '" text-anchor="middle" font-family="Arial,sans-serif" font-size="' + leftTitleFont + '" font-weight="900" font-style="italic" fill="#fff" stroke="#e97838" stroke-width="5" paint-order="stroke" letter-spacing="-1">' + esc(line) + '</text>'
   ).join("");
@@ -119,9 +119,9 @@ export async function createEpisodeCard(
       <text x="1100" y="67" font-size="19" font-weight="bold" fill="#171323">H-ANIME</text>
       <text x="1210" y="67" text-anchor="end" font-size="19" font-weight="bold" fill="#171323">LIBRARY</text>
       ${rightTitleSvg}
-      <rect x="552" y="174" width="670" height="5" rx="3" fill="url(#purple)"/>
-      <rect x="552" y="194" width="190" height="52" rx="26" fill="url(#purple)"/>
-      <text x="647" y="228" text-anchor="middle" font-size="21" font-weight="900" fill="#fff">${season}</text>
+      <rect x="552" y="190" width="670" height="5" rx="3" fill="url(#purple)"/>
+      <rect x="552" y="204" width="190" height="52" rx="26" fill="url(#purple)"/>
+      <text x="647" y="238" text-anchor="middle" font-size="21" font-weight="900" fill="#fff">${season}</text>
       <rect x="758" y="194" width="230" height="52" rx="26" fill="#fff" stroke="#6220a8" stroke-width="2"/>
       <text x="873" y="228" text-anchor="middle" font-size="21" font-weight="900" fill="#24133d">${episode}</text>
       <rect x="1095" y="190" width="125" height="52" rx="26" fill="#fff" stroke="#7622bd" stroke-width="2"/>

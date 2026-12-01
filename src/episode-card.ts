@@ -11,6 +11,7 @@ type EpisodeCardData = {
   studio?: string;
   totalEpisodes?: string | number;
   status?: string;
+  rating?: number;
 };
 
 const esc = (value: string) => value
@@ -95,6 +96,7 @@ export async function createEpisodeCard(
   const studio = esc((data.studio || "").slice(0, 24));
   const totalEpisodes = esc(data.totalEpisodes == null ? "" : String(data.totalEpisodes).slice(0, 8));
   const status = esc((data.status || "").slice(0, 18));
+  const rating = Number.isFinite(data.rating) && Number(data.rating) > 0 ? Number(data.rating).toFixed(1) + "/10" : "";
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
     <defs>

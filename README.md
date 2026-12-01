@@ -72,6 +72,9 @@ TELEGRAM_USER_API_HASH=your_api_hash
 TELEGRAM_USER_SESSION=your_private_user_session_string
 ```
 
+
+When provider metadata is incomplete, the worker can optionally query MyAnimeList v2 using `MAL_CLIENT_ID`. It accepts only a reasonably close title match and fills missing poster, synopsis, genres, year, studio, episode count, and status. MAL is best-effort: an API error or no confident match never blocks a provider download. MyAnimeList may not list every adult title, so a missing MAL result still uses the provider poster or generated video-frame thumbnail.
+
 ### Large Telegram uploads with a separate user session
 
 The worker can send files larger than the cloud Bot API upload limit through MTProto using a separate Telegram user account. Add that account as an administrator with **Post Messages** permission in every destination channel, then set these Heroku Config Vars:
@@ -79,6 +82,7 @@ The worker can send files larger than the cloud Bot API upload limit through MTP
 - `TELEGRAM_USER_API_ID` — API ID from [my.telegram.org](https://my.telegram.org)
 - `TELEGRAM_USER_API_HASH` — API hash for the same Telegram application
 - `TELEGRAM_USER_SESSION` — private StringSession for the separate uploader account
+- `MAL_CLIENT_ID` — optional MyAnimeList API Client ID for episode-card poster/synopsis/genre/year/studio metadata fallback
 
 The user-session uploader is used for files larger than `TELEGRAM_CLOUD_UPLOAD_LIMIT_BYTES` (default about 48 MiB). Smaller files continue through the bot token. Upload progress continues to be reported by the bot. The session is a full account credential: store it only in Heroku Config Vars, never in source control or chat. Revoke it from Telegram's Devices page if it is exposed.
 

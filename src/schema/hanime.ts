@@ -55,6 +55,8 @@ const VideoSchema = z.object({
     all: z.array(EpisodeSchema),
     random: EpisodeSchema.nullable(),
   }),
+  metadataOnly: z.boolean().optional(),
+  availability: z.string().optional(),
 });
 
 const SearchResultSchema = z.object({

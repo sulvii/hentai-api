@@ -191,14 +191,24 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
   }
   throw new Error("Provider key required. Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
 }
-async function enrichMetadataFromMAL(fallbackTitle: string): Promise<void> {
+async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): Promise<void> {
   const clientId = (process.env.MAL_CLIENT_ID || process.env.MYANIMELIST_CLIENT_ID || process.env.MAL_API_CLIENT_ID || "").trim();
   const existing = currentMetadata || { title: fallbackTitle };
   if (!clientId) {
     console.warn("[mal] lookup skipped: MAL_CLIENT_ID is not configured in the running worker");
     return;
   }
-  const query = (existing.title || fallbackTitle).trim();
+  // Provider IDs are episode slugs, not anime titles. Strip the episode/ID
+  // suffix before asking MAL to search the series name.
+  const rawSlug = providerKey.replace(/^(?:watchhentai|hanime):/i, "").trim();
+  const slugTitle = rawSlug
+    .replace(/-episode-\\d+(?:-id-\\d+)?(?:-.*)?$/i, "")
+    .replace(/-(?:480p|720p|1080p|2160p).*$/i, "")
+    .replace(/[-_]+/g, " ")
+    .replace(/\\s+/g, " ")
+    .trim();
+  const providerTitle = (existing.title || fallbackTitle).trim();
+  const query = slugTitle.length >= 3 ? slugTitle : providerTitle;
   if (!query) {
     console.warn("[mal] lookup skipped: provider returned no searchable series title");
     return;
@@ -479,7 +489,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
   try {
     await log(key,"source_lookup_started");
     const resolved = await retry("source lookup", () => resolveSources(key));
-    await enrichMetadataFromMAL(resolved.title);
+    await enrichMetadataFromMAL(resolved.title, key);
     let sent = false, last: unknown;
     for (const source of resolved.sources) {
       try {

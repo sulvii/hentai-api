@@ -1,7 +1,7 @@
 import { Bot, InputFile } from "grammy";
 import { MongoClient } from "mongodb";
 import { mkdtemp, rm, stat, open } from "node:fs/promises";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createWriteStream } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +13,7 @@ import Hanime from "./providers/hanime";
 import { HentaiHaven } from "./providers/hentai-haven";
 import { WatchHentai } from "./providers/watchhentai";
 import { sendLargeVideoWithUserSession } from "./mtproto-uploader";
+import { createEpisodeCard } from "./episode-card";
 
 console.log("[worker] boot", { node: process.version, platform: process.platform });
 process.on("uncaughtException", error => { console.error("[worker] uncaught exception:", error); process.exit(1); });
@@ -58,16 +59,6 @@ function formatElapsed(seconds: number): string {
   const hours = Math.floor(safe / 3600), minutes = Math.floor((safe % 3600) / 60), secs = safe % 60;
   return hours ? hours + "h, " + minutes + "m, " + secs + "s" : minutes ? minutes + "m, " + secs + "s" : secs + "s";
 }
-async function* uploadStreamWithProgress(file: string, total: number, onProgress: (current: number, total: number) => void): AsyncGenerator<Buffer> {
-  let current = 0;
-  for await (const chunk of createReadStream(file)) {
-    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as any);
-    current += data.length;
-    onProgress(current, total);
-    yield data;
-  }
-}
-
 const log = async (slug: string, event: string, details: Record<string, unknown> = {}) => {
   const entry = { slug, event, details, at: new Date() };
   console.log(JSON.stringify(entry));
@@ -117,7 +108,7 @@ function validateSource(raw: string): string {
   return u.toString();
 }
 type MediaSource = { url: string; headers?: Record<string,string>; label: string };
-type UploadMetadata = { title: string; synopsis?: string; poster?: string; thumbnail?: string; genres?: string[]; episodeTitle?: string; sourceUrl?: string };
+type UploadMetadata = { title: string; synopsis?: string; poster?: string; thumbnail?: string; genres?: string[]; episodeTitle?: string; sourceUrl?: string; year?: number; studio?: string; totalEpisodes?: number; status?: string; type?: string; rating?: number };
 let currentMetadata: UploadMetadata | undefined;
 async function resolveSources(key: string): Promise<{ title: string; referer: string; sources: MediaSource[] }> {
   if (key.startsWith("watchhentai:")) {
@@ -190,10 +181,113 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
   }
   throw new Error("Provider key required. Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
 }
+async function findExternalSynopsis(title: string): Promise<string> {
+  const normalize = (value: string) => value.toLowerCase().normalize("NFKD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const target = normalize(title);
+  if (!target) return "";
+  // Synopsis-only fallback: never replace MAL poster, title, rating or other metadata.
+  try {
+    const matches = await watchHentai.search(title);
+    const best = matches.find(item => {
+      const candidate = normalize(item.title);
+      return candidate === target || candidate.includes(target) || target.includes(candidate);
+    });
+    if (best) {
+      const series = await watchHentai.series(best.slug);
+      if (series.synopsis?.trim()) {
+        console.info("[synopsis] using WatchHentai fallback", { title: best.title });
+        return series.synopsis.trim();
+      }
+    }
+  } catch (error) {
+    console.warn("[synopsis] WatchHentai fallback unavailable:", String(error));
+  }
+  try {
+    const matches = await haven.fetchSearchResult(title);
+    const best = matches.find(item => {
+      const candidate = normalize(item.title + " " + (item.alternative || ""));
+      return candidate === target || candidate.includes(target) || target.includes(candidate);
+    });
+    if (best?.id) {
+      const info = await haven.fetchInfo(best.id);
+      if (info.summary?.trim()) {
+        console.info("[synopsis] using HentaiHaven fallback", { title: best.title });
+        return info.summary.trim();
+      }
+    }
+  } catch (error) {
+    console.warn("[synopsis] HentaiHaven fallback unavailable:", String(error));
+  }
+  return "";
+}
+
+async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): Promise<void> {
+  const clientId = (process.env.MAL_CLIENT_ID || process.env.MYANIMELIST_CLIENT_ID || process.env.MAL_API_CLIENT_ID || "").trim();
+  const existing = currentMetadata || { title: fallbackTitle };
+  if (!clientId) {
+    console.warn("[mal] lookup skipped: MAL_CLIENT_ID is not configured in the running worker");
+    return;
+  }
+  // Provider IDs are episode slugs, not anime titles. Strip the episode/ID
+  // suffix before asking MAL to search the series name.
+  const rawSlug = providerKey.replace(/^(?:watchhentai|hanime):/i, "").trim();
+  const slugTitle = rawSlug
+    .replace(/-episode-\d+(?:-id-\d+)?(?:-.*)?$/i, "")
+    .replace(/-(?:480p|720p|1080p|2160p).*$/i, "")
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const providerTitle = (existing.title || fallbackTitle).trim();
+  const query = slugTitle.length >= 3 ? slugTitle : providerTitle;
+  if (!query) {
+    console.warn("[mal] lookup skipped: provider returned no searchable series title");
+    return;
+  }
+  try {
+    const { MyAnimeList } = await import("./providers/myanimelist");
+    const result = await new MyAnimeList(clientId).findBestMatch(query);
+    if (!result) {
+      console.warn("[mal] no confident match for provider title:", query);
+      return;
+    }
+    // MAL is the authoritative series metadata source when it returns a match.
+    // Prefer its clean cover, synopsis and genres over incomplete provider scraps.
+    currentMetadata = {
+      ...existing,
+      title: result.title || query,
+      synopsis: result.synopsis || existing.synopsis,
+      poster: result.poster || existing.poster,
+      thumbnail: result.poster || existing.thumbnail || existing.poster,
+      genres: result.genres.length ? result.genres : (existing.genres || []),
+      year: result.year || existing.year,
+      studio: result.studio || existing.studio,
+      totalEpisodes: result.totalEpisodes || existing.totalEpisodes,
+      status: result.status || existing.status,
+      type: result.type || existing.type,
+      rating: result.rating || existing.rating,
+    };
+    console.info("[mal] matched:", result.title, {
+      poster: Boolean(result.poster),
+      synopsis: Boolean(result.synopsis),
+      genres: result.genres.length,
+      year: result.year || null,
+      studio: result.studio || null,
+      totalEpisodes: result.totalEpisodes || null,
+      status: result.status || null,
+    });
+  } catch (error) {
+    // MAL is optional: metadata failure must never stop a valid video upload.
+    console.warn("[mal] lookup failed; continuing with provider metadata:", String(error));
+  }
+  if (!(currentMetadata?.synopsis || "").trim()) {
+    const externalSynopsis = await findExternalSynopsis(currentMetadata?.title || providerTitle || fallbackTitle);
+    if (externalSynopsis) currentMetadata = { ...(currentMetadata || { title: fallbackTitle }), synopsis: externalSynopsis };
+  }
+}
 async function createVideoThumbnail(videoFile: string, outputFile: string): Promise<boolean> {
   if (!ffmpegPath) return false;
   try {
-    await runFfmpeg(["-hide_banner","-nostdin","-y","-loglevel","error","-ss","00:00:01","-i",videoFile,"-frames:v","1","-vf","scale=320:320:force_original_aspect_ratio=decrease","-q:v","5",outputFile], 120000);
+    await runFfmpeg(["-hide_banner","-nostdin","-y","-loglevel","error","-threads","1","-filter_threads","1","-ss","00:00:01","-i",videoFile,"-frames:v","1","-vf","scale=320:320:force_original_aspect_ratio=decrease","-q:v","5",outputFile], 120000);
     const info = await stat(outputFile);
     if (info.size <= 0 || info.size >= 200 * 1024) { await rm(outputFile,{force:true}); return false; }
     return true;
@@ -202,6 +296,30 @@ async function createVideoThumbnail(videoFile: string, outputFile: string): Prom
     await rm(outputFile,{force:true});
     return false;
   }
+}
+async function remuxToMkv(input: string, dir: string): Promise<{file:string;size:number}> {
+  if (!ffmpegPath) throw new Error("FFmpeg is required to create a real MKV container.");
+  const output = join(dir, "episode.mkv");
+  await runFfmpeg(["-hide_banner","-nostdin","-y","-loglevel","warning","-i",input,"-map","0:v:0","-map","0:a?","-map","0:s?","-c","copy","-max_muxing_queue_size","1024",output]);
+  const info = await stat(output);
+  if (info.size < 1024*1024 || info.size > maxBytes) throw new Error("MKV output is invalid or exceeds TELEGRAM_MAX_VIDEO_BYTES: "+info.size);
+  const handle = await open(output,"r"); const header = Buffer.alloc(4); await handle.read(header,0,4,0); await handle.close();
+  if (header.toString("hex") !== "1a45dfa3") throw new Error("FFmpeg output is not a valid Matroska container.");
+  return {file:output,size:info.size};
+}
+async function probeVideoQuality(file: string): Promise<string> {
+  if (!ffmpegPath) return "HD";
+  return new Promise(resolve => {
+    const child = spawn(ffmpegPath, ["-hide_banner", "-i", file], { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-16000); });
+    child.on("error", () => resolve("HD"));
+    child.on("close", () => {
+      const match = stderr.match(/Video:.*?(\d{3,4})x(\d{3,4})/s);
+      const height = match ? Number(match[2]) : 0;
+      resolve(height >= 2000 ? "2160p" : height >= 1000 ? "1080p" : height >= 700 ? "720p" : height >= 450 ? "480p" : height >= 300 ? "360p" : "HD");
+    });
+  });
 }
 async function probeDurationSeconds(file: string): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -348,25 +466,18 @@ async function downloadConvert(source: MediaSource, referer: string) {
       else await log(source.label, "direct_mp4_download_completed", { contentType, contentLength, bytes: downloaded.size });
     }
     if (downloadedMp4) {
-      // Normalize every episode to a true 16:9 landscape frame while preserving
-      // aspect ratio (letterbox/pillarbox instead of stretching or cropping).
-      // CRF 20 keeps the master encode visually clean; only >500 MiB is later
-      // size-targeted on a self-hosted Bot API.
-      if (!ffmpegPath) return await verifyMp4();
-      const normalized = join(dir, "episode-16x9.mp4");
-      await log(source.label, "landscape_hd_normalization_started", { width:1280, height:720, mode:"fit-and-pad", crf:20 });
-      await runFfmpeg([
-        "-hide_banner","-nostdin","-y","-loglevel","warning","-i",output,
-        "-map","0:v:0","-map","0:a:0?",
-        "-vf","scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1",
-        "-c:v","libx264","-preset","medium","-crf","20",
-        "-c:a","aac","-b:a","160k",
-        "-movflags","+faststart",normalized
-      ]);
-      await rename(normalized, output);
-      const normalizedInfo = await verifyMp4();
-      await log(source.label, "landscape_hd_normalization_completed", { bytes:normalizedInfo.size, width:1280, height:720, aspectRatio:"16:9" });
-      return normalizedInfo;
+      // A valid source MP4 is already uploadable. Do not re-encode it to 720p:
+      // libx264's medium preset caused R14 memory-quota failures on small Heroku
+      // dynos, wasted CPU, and changed the original file size/quality. Preserve
+      // the provider's original resolution, bitrate and audio; FFmpeg is used
+      // only for the small single-frame thumbnail later in the upload flow.
+      const verified = await verifyMp4();
+      await log(source.label, "direct_mp4_passthrough_ready", {
+        bytes: verified.size,
+        transcoded: false,
+        quality: "source-original",
+      });
+      return verified;
     }
 
     // HLS/non-MP4 media is converted to a landscape 16:9 MP4.
@@ -376,7 +487,7 @@ async function downloadConvert(source: MediaSource, referer: string) {
       await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c","copy","-movflags","+faststart","-bsf:a","aac_adtstoasc",output]);
     } catch (copyError) {
       await rm(output, { force: true });
-      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","ultrafast","-threads","2","-crf","25","-c:a","aac","-b:a","96k","-threads","2","-movflags","+faststart","-max_muxing_queue_size","1024",output]);
+      await runFfmpeg([...baseArgs,"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","ultrafast","-threads","1","-crf","25","-c:a","aac","-b:a","96k","-threads","1","-movflags","+faststart","-max_muxing_queue_size","1024",output]);
     }
     return await verifyMp4();
   } catch (error) {
@@ -385,16 +496,61 @@ async function downloadConvert(source: MediaSource, referer: string) {
   }
 }
 function escapeHtml(value: string): string { return value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
-async function uploadEpisode(key: string, requestedBy: number) {
+function escapeHtmlLimit(value: string, maxLength: number): string {
+  let result = "";
+  for (const char of value) {
+    const encoded = escapeHtml(char);
+    if (result.length + encoded.length > maxLength) break;
+    result += encoded;
+  }
+  return result;
+}
+function getEpisodeNumber(value: string): string {
+  const explicitId = value.match(/(?:^|[-_ ])id[-_ ]?(\d+)(?:$|[-_ ])/i)?.[1];
+  const episode = value.match(/episode[-_ ]?(\d+)/i)?.[1];
+  return (explicitId || episode || "01").padStart(2, "0");
+}
+function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: string, episodeLabel: string): string {
+  const title = metadata?.title || fallbackTitle;
+  const episodeNumber = getEpisodeNumber(episodeLabel);
+  const seasonNumber = episodeLabel.match(/season[-_ ]?(\d+)/i)?.[1] || "1";
+  const details = [
+    "<b>Season:</b> Season " + seasonNumber,
+    "<b>Episode:</b> " + episodeNumber,
+    metadata?.type ? "<b>Type:</b> " + escapeHtml(metadata.type) : "",
+    metadata?.genres?.length ? "<b>Genres:</b> " + escapeHtml(metadata.genres.join(", ")) : "",
+    metadata?.rating ? "<b>Rating:</b> " + metadata.rating.toFixed(1) + "/10" : "",
+    metadata?.status ? "<b>Status:</b> " + escapeHtml(metadata.status) : "",
+    metadata?.totalEpisodes ? "<b>Episodes:</b> " + metadata.totalEpisodes : "",
+    metadata?.studio ? "<b>Studio:</b> " + escapeHtml(metadata.studio) : "",
+  ].filter(Boolean).join("\n");
+  const titlePart = "<blockquote><b>❝ " + escapeHtmlLimit(title, 180) + " ❞</b></blockquote>";
+  const divider = "━━━━━━━━━━━━━━━━━━";
+  const synopsis = (metadata?.synopsis || "").replace(/\s+/g, " ").trim();
+  const fixed = [titlePart, divider, details, divider].filter(Boolean).join("\n");
+  const synopsisBudget = Math.max(0, 1024 - fixed.length - 45);
+  const synopsisPart = synopsis && synopsisBudget > 40
+    ? "<blockquote expandable><b>Synopsis:</b> " + escapeHtmlLimit(synopsis, synopsisBudget) + "</blockquote>"
+    : "";
+  return [titlePart, divider, "<blockquote>" + details + "</blockquote>", divider, synopsisPart].filter(Boolean).join("\n");
+}
+function safeFilePart(value: string): string {
+  return value.replace(/[\\/:*?"<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 180);
+}
+function episodeFileName(title: string, key: string): string {
+  return safeFilePart(title) + " Episode " + getEpisodeNumber(key) + ".mkv";
+}
+async function uploadEpisode(key: string, requestedBy: number, forceResend = false) {
   currentMetadata = undefined;
   const mapping = await mappings.findOne({ slug:key });
   const requestedDestination = mapping?.channelId || mainChannel;
   if (!requestedDestination) throw new Error("No destination mapping exists and MAIN_CHANNEL is not configured.");
   const prior = await jobs.findOne({ slug:key });
-  if (prior?.status === "completed") throw new Error("Already uploaded; duplicate prevented.");
+  if (prior?.status === "completed" && !forceResend) throw new Error("Already uploaded; duplicate prevented. Use /resend " + key + " to intentionally post it again.");
   if (prior?.status === "processing") throw new Error("This episode is already being processed.");
   if (prior) {
-    const claim = await jobs.updateOne({ _id:prior._id, status:"failed" }, { $set:{ status:"processing", channelId:requestedDestination, requestedBy, updatedAt:new Date() } });
+    const allowedStatus = forceResend && prior.status === "completed" ? "completed" : "failed";
+    const claim = await jobs.updateOne({ _id:prior._id, status:allowedStatus }, { $set:{ status:"processing", channelId:requestedDestination, requestedBy, updatedAt:new Date(), ...(forceResend ? { resendRequestedAt:new Date() } : {}) } });
     if (claim.modifiedCount !== 1) throw new Error("This episode is already being processed.");
   } else {
     try { await jobs.insertOne({ slug:key, status:"processing", channelId:requestedDestination, requestedBy, createdAt:new Date(), updatedAt:new Date() }); }
@@ -405,6 +561,7 @@ async function uploadEpisode(key: string, requestedBy: number) {
   try {
     await log(key,"source_lookup_started");
     const resolved = await retry("source lookup", () => resolveSources(key));
+    await enrichMetadataFromMAL(resolved.title, key);
     let sent = false, last: unknown;
     for (const source of resolved.sources) {
       try {
@@ -414,25 +571,38 @@ async function uploadEpisode(key: string, requestedBy: number) {
         let destination = requestedDestination;
         const metadata = currentMetadata;
         const thumbnailPath = join(video.dir, "telegram-thumbnail.jpg");
-        const hasVideoThumbnail = await createVideoThumbnail(video.file, thumbnailPath);
-        if (hasVideoThumbnail) await log(key,"video_thumbnail_generated",{ bytes:(await stat(thumbnailPath)).size, width:320 });
+        const cardPath = join(video.dir, "episode-card.jpg");
+        let hasVideoThumbnail = false;
+        try {
+          await createEpisodeCard({ title:metadata?.title || resolved.title, synopsis:metadata?.synopsis, genres:metadata?.genres, poster:metadata?.poster || metadata?.thumbnail, episode:metadata?.episodeTitle || "EPISODE", year:metadata?.year, studio:metadata?.studio, totalEpisodes:metadata?.totalEpisodes, status:metadata?.status }, cardPath, thumbnailPath);
+          hasVideoThumbnail = true;
+          await log(key,"landscape_episode_card_generated",{ width:1280, height:720, thumbnailBytes:(await stat(thumbnailPath)).size });
+        } catch(cardError) {
+          console.warn("[worker] landscape card generation failed; using video frame thumbnail:",String(cardError));
+          hasVideoThumbnail = await createVideoThumbnail(video.file, thumbnailPath);
+        }
         const stickerId = process.env.PRIORITY_STICKER_ID || process.env.STICKER_ID || "";
-        const infoCaption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.synopsis ? `<blockquote>${escapeHtml(metadata.synopsis).slice(0,1800)}</blockquote>` : "", metadata?.genres?.length ? `<b>Genres:</b> ${escapeHtml(metadata.genres.join(", "))}` : "", metadata?.sourceUrl ? `<a href="${metadata.sourceUrl}">Source</a>` : ""].filter(Boolean).join("\n\n").slice(0,1024);
-        if (metadata?.poster && /^https:\/\//i.test(metadata.poster)) {
+        const infoCaption = buildInfoCaption(metadata, resolved.title, metadata?.episodeTitle || key);
+        if (hasVideoThumbnail) {
           try {
-            await bot!.api.sendPhoto(destination, metadata.poster, { caption: infoCaption, parse_mode: "HTML" });
+            await bot!.api.sendPhoto(destination, new InputFile(cardPath), { caption: infoCaption, parse_mode: "HTML" });
           } catch (photoError) {
             if (mainChannel && mainChannel !== destination) {
               destination = mainChannel;
-              await bot!.api.sendPhoto(destination, metadata.poster, { caption: infoCaption, parse_mode: "HTML" });
+              await bot!.api.sendPhoto(destination, new InputFile(cardPath), { caption: infoCaption, parse_mode: "HTML" });
             } else throw photoError;
           }
         } else if (mainChannel && destination !== mainChannel) {
           // Keep the mapped destination unless it is unavailable; poster is optional.
         }
         if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] optional priority sticker failed:", String(e)); } }
-        let uploadFile = video.file;
-        let uploadBytes = video.size;
+        const mkv = await remuxToMkv(video.file, video.dir);
+        await log(key,"video_remuxed_to_mkv",{ bytes:mkv.size, qualityPreserved:true });
+        const actualQuality = await probeVideoQuality(video.file);
+        const namedMkv = join(video.dir, episodeFileName(metadata?.title || resolved.title, key));
+        await rename(mkv.file, namedMkv);
+        let uploadFile = namedMkv;
+        let uploadBytes = mkv.size;
         const sendVideoTo = async (chatId: string, file: string) => {
           const fileInfo = await stat(file);
           const configuredLog = await settings.findOne({ key: "log_channel" }).catch(() => null);
@@ -462,22 +632,23 @@ async function uploadEpisode(key: string, requestedBy: number) {
             });
           };
           try {
-            const caption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n");
+            const caption = (metadata?.title || resolved.title).trim() + " Episode " + getEpisodeNumber(key) + " [Hanime]\\n[Join: @Ongoing_Anime_Time]";
             let sentMessage: any;
             if (fileInfo.size > cloudBotApiLimitBytes && (process.env.TELEGRAM_USER_SESSION || "").trim()) {
               // Large files use the separate admin account over MTProto; preserve the original HD file.
               sentMessage = await sendLargeVideoWithUserSession({
                 chatId, file, caption,
                 thumbnail: hasVideoThumbnail ? thumbnailPath : undefined,
+                forceDocument: true,
                 onProgress: updateProgress,
               });
             } else {
-              sentMessage = await bot!.api.sendVideo(chatId, new InputFile(uploadStreamWithProgress(file, fileInfo.size, updateProgress), basename(file)), {
-                caption, parse_mode: "HTML", supports_streaming: true,
+              sentMessage = await bot!.api.sendDocument(chatId, new InputFile(file), {
+                caption, parse_mode: "HTML",
                 ...(hasVideoThumbnail ? { thumbnail: new InputFile(thumbnailPath) } : {}),
               });
             }
-            updateProgress(fileInfo.size, fileInfo.size);
+            if (fileInfo.size <= cloudBotApiLimitBytes || !(process.env.TELEGRAM_USER_SESSION || "").trim()) updateProgress(fileInfo.size, fileInfo.size);
             await editChain;
             if (progressMessage) {
               const finalBody = "<b>" + escapeHtml(metadata?.title || resolved.title) + "</b>\n<blockquote><b>Status:</b> Uploaded\n<code>[●●●●●●●●●●●●]</code> 100.00%</blockquote>\n<blockquote><b>Size:</b> " + formatBytes(fileInfo.size) + " out of ~ " + formatBytes(fileInfo.size) + "\n<b>Speed:</b> —\n<b>Time Took:</b> " + formatElapsed((Date.now() - startedAt) / 1000) + "\n<b>Time Left:</b> 0s</blockquote>\n<b>File(s) Encoded:</b> 1 / 1";
@@ -493,9 +664,10 @@ async function uploadEpisode(key: string, requestedBy: number) {
         if (usesLocalBotApi && uploadBytes > largeEpisodeThresholdBytes) {
           await log(key,"large_episode_compression_started",{ originalBytes:uploadBytes,targetBytes:largeEpisodeTargetBytes });
           const compressed = await compressForTelegram(video.file,largeEpisodeTargetBytes);
-          uploadFile = compressed.file;
-          uploadBytes = compressed.size;
           compressedDir = compressed.dir;
+          const compressedMkv = await remuxToMkv(compressed.file, compressed.dir);
+          uploadFile = compressedMkv.file;
+          uploadBytes = compressedMkv.size;
           await log(key,"large_episode_compression_completed",{ bytes:uploadBytes,targetBytes:largeEpisodeTargetBytes });
         }
         const sendWithCompressionFallback = async (chatId: string) => {
@@ -558,10 +730,20 @@ bot!.command("whseries",async ctx=>{
   if(!slug || !/^[a-zA-Z0-9-]+$/.test(slug)) return ctx.reply("Usage: /whseries <series-slug>");
   try {
     const series=await watchHentai.series(slug);
-    const episodes=series.episodes.slice(0,30).map(ep=>`${ep.number}. ${ep.title}\n/test watchhentai:${ep.slug}`);
-    const caption=[`<b>${escapeHtml(series.title)}</b>`,series.synopsis ? escapeHtml(series.synopsis).slice(0,900):"",series.genres.length ? "Genres: "+escapeHtml(series.genres.join(", ")):"",`Episodes: ${series.episodes.length}`,...episodes].filter(Boolean).join("\n\n").slice(0,3900);
-    if(series.poster && /^https:\/\//i.test(series.poster)) await ctx.replyWithPhoto(series.poster,{caption,parse_mode:"HTML"});
-    else await ctx.reply(caption,{parse_mode:"HTML"});
+    const episodes=series.episodes.slice(0,30).map(ep=>String(ep.number)+". "+ep.title+"\n/test watchhentai:"+ep.slug);
+    const photoCaption=[
+      "<b>"+escapeHtmlLimit(series.title,150)+"</b>",
+      series.synopsis ? escapeHtmlLimit(series.synopsis.replace(/\s+/g," ").trim(),360) : "",
+      series.genres.length ? "<b>Genres:</b> "+escapeHtmlLimit(series.genres.join(", "),120) : "",
+      "<b>Episodes:</b> "+series.episodes.length
+    ].filter(Boolean).join("\n\n").slice(0,950);
+    if(series.poster && /^https:\/\//i.test(series.poster)) await ctx.replyWithPhoto(series.poster,{caption:photoCaption,parse_mode:"HTML"});
+    else await ctx.reply(photoCaption,{parse_mode:"HTML"});
+    // Episode commands are separate messages, never appended to the photo caption.
+    const episodeLines=episodes.length ? episodes : ["No episode links were returned by the provider."];
+    let chunk="";
+    for(const line of episodeLines){const next=chunk ? chunk+"\n\n"+line : line;if(next.length>3500 && chunk){await ctx.reply(chunk);chunk=line;}else chunk=next;}
+    if(chunk) await ctx.reply(chunk);
   } catch(error) { return ctx.reply("WatchHentai series lookup failed: "+String(error).slice(0,500)); }
 });
 bot!.command("start",ctx=>ctx.reply("Uploader ready. Providers: WatchHentai, Hanime and HentaiHaven. Commands: /whsearch, /map, /test, /setlogchannel, /status."));
@@ -582,6 +764,14 @@ bot!.command("test",async ctx=>{
   await ctx.reply("Resolving provider source, downloading the video, checking its format, and uploading…");
   try { await uploadEpisode(key,ctx.from.id); await ctx.reply("Upload completed successfully."); }
   catch(error) { await ctx.reply("Upload failed: "+String(error).slice(0,700)); }
+});
+bot!.command("resend",async ctx=>{
+  if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
+  const key=ctx.match.trim();
+  if(!key||/\\s/.test(key)||! /^(watchhentai:|hanime:|hh:)/.test(key)) return ctx.reply("Usage: /resend <watchhentai:episode-slug OR hanime:slug OR hh:episode-id>");
+  await ctx.reply("Intentional resend requested. Existing duplicate protection remains enabled for normal uploads.");
+  try { await uploadEpisode(key,ctx.from.id,true); await ctx.reply("Resend completed successfully."); }
+  catch(error) { await ctx.reply("Resend failed: "+String(error).slice(0,700)); }
 });
 bot!.command("setlogchannel",async ctx=>{
   if(!isAdmin(ctx)) return ctx.reply("Not authorized.");

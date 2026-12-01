@@ -128,9 +128,9 @@ export async function createEpisodeCard(
       <line x1="895" y1="506" x2="895" y2="560" stroke="#c8b5dc"/>
       <line x1="1065" y1="506" x2="1065" y2="560" stroke="#c8b5dc"/>
       <text x="560" y="526" font-size="16" fill="#5e5270">YEAR</text><text x="560" y="553" font-size="20" font-weight="bold" fill="#171323">${year}</text>
-      <text x="725" y="581" font-size="16" fill="#5e5270">STUDIO</text><text x="725" y="607" font-size="18" font-weight="bold" fill="#171323">${studio.slice(0, 17)}</text>
-      <text x="915" y="581" font-size="16" fill="#5e5270">EPISODES</text><text x="915" y="607" font-size="20" font-weight="bold" fill="#171323">${totalEpisodes}</text>
-      <text x="1085" y="581" font-size="16" fill="#5e5270">STATUS</text><text x="1085" y="607" font-size="18" font-weight="bold" fill="#171323">${status}</text>
+      <text x="725" y="526" font-size="16" fill="#5e5270">STUDIO</text><text x="725" y="553" font-size="18" font-weight="bold" fill="#171323">${studio.slice(0, 17)}</text>
+      <text x="915" y="526" font-size="16" fill="#5e5270">EPISODES</text><text x="915" y="553" font-size="20" font-weight="bold" fill="#171323">${totalEpisodes}</text>
+      <text x="1085" y="526" font-size="16" fill="#5e5270">STATUS</text><text x="1085" y="553" font-size="18" font-weight="bold" fill="#171323">${status}</text>
       <text x="552" y="610" font-size="22" font-weight="900" fill="#7022b8">◆  Genres</text>
       ${genreSvg}
     </g>

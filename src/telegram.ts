@@ -508,9 +508,10 @@ async function uploadEpisode(key: string, requestedBy: number) {
         if (usesLocalBotApi && uploadBytes > largeEpisodeThresholdBytes) {
           await log(key,"large_episode_compression_started",{ originalBytes:uploadBytes,targetBytes:largeEpisodeTargetBytes });
           const compressed = await compressForTelegram(video.file,largeEpisodeTargetBytes);
-          uploadFile = compressed.file;
-          uploadBytes = compressed.size;
           compressedDir = compressed.dir;
+          const compressedMkv = await remuxToMkv(compressed.file, compressed.dir);
+          uploadFile = compressedMkv.file;
+          uploadBytes = compressedMkv.size;
           await log(key,"large_episode_compression_completed",{ bytes:uploadBytes,targetBytes:largeEpisodeTargetBytes });
         }
         const sendWithCompressionFallback = async (chatId: string) => {

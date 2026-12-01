@@ -507,7 +507,8 @@ function episodeFileName(title: string, sourceLabel: string, key: string): strin
   const episode = key.match(/episode[-_ ]?(\d+)/i)?.[1] || "01";
   const season = key.match(/season[-_ ]?(\d+)/i)?.[1] || "1";
   const quality = sourceLabel.match(/(2160p|1080p|720p|480p|360p|240p)/i)?.[1] || "HD";
-  return \`[S\${season.padStart(2,"0")}-\${episode.padStart(2,"0")}] \${safeFilePart(title)} Season \${season} [Sub] [\${quality}] @Ongoing_Anime_Time.mkv\`;
+  return "[S" + season.padStart(2, "0") + "-" + episode.padStart(2, "0") + "] " +
+    safeFilePart(title) + " Season " + season + " [Sub] [" + quality + "] @Ongoing_Anime_Time.mkv";
 }
 async function uploadEpisode(key: string, requestedBy: number, forceResend = false) {
   currentMetadata = undefined;

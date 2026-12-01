@@ -193,33 +193,49 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
 }
 async function enrichMetadataFromMAL(fallbackTitle: string): Promise<void> {
   const clientId = (process.env.MAL_CLIENT_ID || process.env.MYANIMELIST_CLIENT_ID || process.env.MAL_API_CLIENT_ID || "").trim();
-  if (!clientId) return;
   const existing = currentMetadata || { title: fallbackTitle };
-  const missing = !existing.poster || !existing.synopsis || !existing.genres?.length || !existing.year || !existing.studio || !existing.totalEpisodes || !existing.status;
-  if (!missing) return;
+  if (!clientId) {
+    console.warn("[mal] lookup skipped: MAL_CLIENT_ID is not configured in the running worker");
+    return;
+  }
+  const query = (existing.title || fallbackTitle).trim();
+  if (!query) {
+    console.warn("[mal] lookup skipped: provider returned no searchable series title");
+    return;
+  }
   try {
     const { MyAnimeList } = await import("./providers/myanimelist");
-    const result = await new MyAnimeList(clientId).findBestMatch(existing.title || fallbackTitle);
+    const result = await new MyAnimeList(clientId).findBestMatch(query);
     if (!result) {
-      console.info("[mal] no confident metadata match for:", existing.title || fallbackTitle);
+      console.warn("[mal] no confident match for provider title:", query);
       return;
     }
+    // MAL is the authoritative series metadata source when it returns a match.
+    // Prefer its clean cover, synopsis and genres over incomplete provider scraps.
     currentMetadata = {
       ...existing,
-      title: result.title,
-      synopsis: existing.synopsis || result.synopsis,
-      poster: existing.poster || result.poster,
-      thumbnail: existing.thumbnail || result.poster,
-      genres: existing.genres?.length ? existing.genres : result.genres,
-      year: existing.year || result.year,
-      studio: existing.studio || result.studio,
-      totalEpisodes: existing.totalEpisodes || result.totalEpisodes,
-      status: existing.status || result.status,
+      title: result.title || query,
+      synopsis: result.synopsis || existing.synopsis,
+      poster: result.poster || existing.poster,
+      thumbnail: result.poster || existing.thumbnail || existing.poster,
+      genres: result.genres.length ? result.genres : (existing.genres || []),
+      year: result.year || existing.year,
+      studio: result.studio || existing.studio,
+      totalEpisodes: result.totalEpisodes || existing.totalEpisodes,
+      status: result.status || existing.status,
     };
-    console.info("[mal] metadata fallback matched:", result.title);
+    console.info("[mal] matched:", result.title, {
+      poster: Boolean(result.poster),
+      synopsis: Boolean(result.synopsis),
+      genres: result.genres.length,
+      year: result.year || null,
+      studio: result.studio || null,
+      totalEpisodes: result.totalEpisodes || null,
+      status: result.status || null,
+    });
   } catch (error) {
-    // MAL is an optional metadata source. Never block a valid provider download/upload.
-    console.warn("[mal] metadata fallback unavailable; continuing with provider metadata:", String(error));
+    // MAL is optional: metadata failure must never stop a valid video upload.
+    console.warn("[mal] lookup failed; continuing with provider metadata:", String(error));
   }
 }
 async function createVideoThumbnail(videoFile: string, outputFile: string): Promise<boolean> {

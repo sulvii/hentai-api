@@ -118,7 +118,7 @@ function validateSource(raw: string): string {
   return u.toString();
 }
 type MediaSource = { url: string; headers?: Record<string,string>; label: string };
-type UploadMetadata = { title: string; synopsis?: string; poster?: string; thumbnail?: string; genres?: string[]; episodeTitle?: string; sourceUrl?: string };
+type UploadMetadata = { title: string; synopsis?: string; poster?: string; thumbnail?: string; genres?: string[]; episodeTitle?: string; sourceUrl?: string; year?: number; studio?: string; totalEpisodes?: number; status?: string };
 let currentMetadata: UploadMetadata | undefined;
 async function resolveSources(key: string): Promise<{ title: string; referer: string; sources: MediaSource[] }> {
   if (key.startsWith("watchhentai:")) {
@@ -190,6 +190,37 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
     return { title: String(info.title || decoded), referer: "https://hentaihaven.xxx/", sources };
   }
   throw new Error("Provider key required. Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
+}
+async function enrichMetadataFromMAL(fallbackTitle: string): Promise<void> {
+  const clientId = (process.env.MAL_CLIENT_ID || process.env.MYANIMELIST_CLIENT_ID || process.env.MAL_API_CLIENT_ID || "").trim();
+  if (!clientId) return;
+  const existing = currentMetadata || { title: fallbackTitle };
+  const missing = !existing.poster || !existing.synopsis || !existing.genres?.length || !existing.year || !existing.studio || !existing.totalEpisodes || !existing.status;
+  if (!missing) return;
+  try {
+    const { MyAnimeList } = await import("./providers/myanimelist");
+    const result = await new MyAnimeList(clientId).findBestMatch(existing.title || fallbackTitle);
+    if (!result) {
+      console.info("[mal] no confident metadata match for:", existing.title || fallbackTitle);
+      return;
+    }
+    currentMetadata = {
+      ...existing,
+      title: existing.title && existing.title.length > 3 ? existing.title : result.title,
+      synopsis: existing.synopsis || result.synopsis,
+      poster: existing.poster || result.poster,
+      thumbnail: existing.thumbnail || result.poster,
+      genres: existing.genres?.length ? existing.genres : result.genres,
+      year: existing.year || result.year,
+      studio: existing.studio || result.studio,
+      totalEpisodes: existing.totalEpisodes || result.totalEpisodes,
+      status: existing.status || result.status,
+    };
+    console.info("[mal] metadata fallback matched:", result.title);
+  } catch (error) {
+    // MAL is an optional metadata source. Never block a valid provider download/upload.
+    console.warn("[mal] metadata fallback unavailable; continuing with provider metadata:", String(error));
+  }
 }
 async function createVideoThumbnail(videoFile: string, outputFile: string): Promise<boolean> {
   if (!ffmpegPath) return false;
@@ -432,6 +463,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
   try {
     await log(key,"source_lookup_started");
     const resolved = await retry("source lookup", () => resolveSources(key));
+    await enrichMetadataFromMAL(resolved.title);
     let sent = false, last: unknown;
     for (const source of resolved.sources) {
       try {
@@ -444,7 +476,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
         const cardPath = join(video.dir, "episode-card.jpg");
         let hasVideoThumbnail = false;
         try {
-          await createEpisodeCard({ title:metadata?.title || resolved.title, synopsis:metadata?.synopsis, genres:metadata?.genres, poster:metadata?.poster || metadata?.thumbnail, episode:metadata?.episodeTitle || "EPISODE" }, cardPath, thumbnailPath);
+          await createEpisodeCard({ title:metadata?.title || resolved.title, synopsis:metadata?.synopsis, genres:metadata?.genres, poster:metadata?.poster || metadata?.thumbnail, episode:metadata?.episodeTitle || "EPISODE", year:metadata?.year, studio:metadata?.studio, totalEpisodes:metadata?.totalEpisodes, status:metadata?.status }, cardPath, thumbnailPath);
           hasVideoThumbnail = true;
           await log(key,"landscape_episode_card_generated",{ width:1280, height:720, thumbnailBytes:(await stat(thumbnailPath)).size });
         } catch(cardError) {

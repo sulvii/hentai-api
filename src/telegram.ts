@@ -183,17 +183,17 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
 function usableSynopsis(value: unknown): string {
   if (typeof value !== "string") return "";
   const cleaned = value.replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&").replace(/\\s+/g, " ").trim();
-  if (cleaned.length < 12 || /^(?:episode details unavailable|synopsis unavailable|no synopsis(?: available)?|not available|n\\/?a|unknown)[.! ]*$/i.test(cleaned)) return "";
+    .replace(/&amp;/gi, "&").replace(/\s+/g, " ").trim();
+  if (cleaned.length < 12 || /^(?:episode details unavailable|synopsis unavailable|no synopsis(?: available)?|not available|n\/?a|unknown)[.! ]*$/i.test(cleaned)) return "";
   return cleaned;
 }
 
 function normalizeLookupTitle(value: string): string {
   return value.toLowerCase().normalize("NFKD")
-    .replace(/[\\u0300-\\u036f]/g, "")
-    .replace(/\\b(?:episode|ep|season|s|id)\\s*[-_#]?\\s*\\d+\\b/gi, " ")
-    .replace(/\\b(?:480p|720p|1080p|2160p|ova|uncensored|censored|sub|dub)\\b/gi, " ")
-    .replace(/[^a-z0-9]+/g, " ").replace(/\\s+/g, " ").trim();
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\b(?:episode|ep|season|s|id)\s*[-_#]?\s*\d+\b/gi, " ")
+    .replace(/\b(?:480p|720p|1080p|2160p|ova|uncensored|censored|sub|dub)\b/gi, " ")
+    .replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
 function lookupTitleScore(query: string, candidate: string): number {

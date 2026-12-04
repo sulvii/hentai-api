@@ -4,29 +4,25 @@ import { Rule34 } from "./providers/rule34";
 import { prettyJSON } from "hono/pretty-json";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
-import Redis from "ioredis";
 import { MongoClient, Db, Collection } from "mongodb";
 import type { Context } from "hono";
-import { getConnInfo } from "hono/bun";
+import { serve } from "@hono/node-server";
 import { z } from 'zod';
 import Hanime from "./providers/hanime";
+import { RssFeeds } from "./providers/rss";
 import { SearchResultSchema, VideoSchema } from "./schema/hanime";
 import { InfoSchema, SearchAutocompleteSchema } from "./schema/r34";
 import { HentaiInfoSchema, HentaiSearchResultSchema, HentaiSourceSchema } from "./schema/hentai-haven";
 
-const missingEnvVars = [];
-if(!process.env.REDIS_HOST) missingEnvVars.push("REDIS_HOST");
-if(!process.env.REDIS_PASSWORD) missingEnvVars.push("REDIS_PASSWORD");
+// Redis-free, per-process cache and rate limiter.
+// State is intentionally ephemeral; persistent upload state lives in MongoDB.
+type CacheEntry = { value: unknown; expiresAt: number };
+type RateEntry = { count: number; expiresAt: number };
+const responseCache = new Map<string, CacheEntry>();
+const rateCounters = new Map<string, RateEntry>();
+const CACHE_TTL_MS = 60 * 60 * 1000;
+const RATE_TTL_MS = 60 * 1000;
 
-if(missingEnvVars.length > 0) {
-  console.error(`Missing environment variables: ${missingEnvVars.join(', ')}`);
-  process.exit(1);
-}
-
-const redis = new Redis({
-    host: process.env.REDIS_HOST,
-    password: process.env.REDIS_PASSWORD
-});
 const mongoClient = process.env.MONGODB_URL ? new MongoClient(process.env.MONGODB_URL) : undefined;
 let db: Db | undefined;
 let apiKeyCollection: Collection | undefined;
@@ -49,38 +45,40 @@ app.get("/", (c) => {
   return c.text("Welcome to Hentai API!");
 });
 
-const rateLimit = async (c: Context, key: string, limit: number, ttl: number): Promise<Response | void> => {
-  const count = await redis.incr(key);
-  if (count > limit) {
-    return c.json({ error: "Rate limit exceeded" }, 429);
+const rateLimit = async (c: Context, key: string, limit: number, ttlSeconds: number): Promise<Response | void> => {
+  const now = Date.now();
+  const ttl = ttlSeconds * 1000;
+  const current = rateCounters.get(key);
+  if (!current || current.expiresAt <= now) {
+    rateCounters.set(key, { count: 1, expiresAt: now + ttl });
+    return;
   }
-  await redis.expire(key, ttl);
+  current.count += 1;
+  if (current.count > limit) return c.json({ error: "Rate limit exceeded" }, 429);
 };
 
 const cache = async <T extends object>(c: Context, key: string, fetcher: () => Promise<T>): Promise<Response> => {
-  const cached = await redis.get(key);
-  if (cached) {
-    try {
-      const data = JSON.parse(cached) as T;
-      if (data === null || data === undefined || Object.keys(data).length === 0 || (Array.isArray(data) && data.length === 0) || (typeof data === 'string' && (data as string).trim() === '')) {
-        await redis.del(key);
-        const freshData = await fetcher();
-        await redis.set(key, JSON.stringify(freshData), 'EX', 3600);
-        return c.json(freshData);
-      }
-      return c.json(data);
-    } catch (error) {
-      await redis.del(key);
-      const freshData = await fetcher();
-      await redis.set(key, JSON.stringify(freshData), 'EX', 3600);
-      return c.json(freshData);
+  const now = Date.now();
+  const cached = responseCache.get(key);
+  if (cached && cached.expiresAt > now) return c.json(cached.value);
+  if (cached) responseCache.delete(key);
+
+  const data = await fetcher();
+  const isEmpty = data === null || data === undefined ||
+    (Array.isArray(data) && data.length === 0) ||
+    (typeof data === "object" && !Array.isArray(data) && Object.keys(data).length === 0) ||
+    (typeof data === "string" && data.trim() === "");
+  if (!isEmpty) responseCache.set(key, { value: data, expiresAt: now + CACHE_TTL_MS });
+
+  // Bound memory on small dynos; expired entries are discarded first.
+  if (responseCache.size > 500) {
+    for (const [entryKey, entry] of responseCache) {
+      if (entry.expiresAt <= now || responseCache.size > 450) responseCache.delete(entryKey);
     }
   }
-  const data = await fetcher();
-  if (data === null || data === undefined || Object.keys(data).length === 0 || (Array.isArray(data) && data.length === 0) || (typeof data === 'string' && (data as string).trim() === '')) {
-    return c.json(data);
+  if (rateCounters.size > 2000) {
+    for (const [entryKey, entry] of rateCounters) if (entry.expiresAt <= now) rateCounters.delete(entryKey);
   }
-  await redis.set(key, JSON.stringify(data), 'EX', 3600);
   return c.json(data);
 };
 
@@ -99,10 +97,11 @@ const apiKeyAuth = async (c: Context): Promise<Response | void> => {
 const handleRequest = async <T>(c: Context, provider: any, method: string, schema: z.ZodSchema<any>, ...args: any[]): Promise<Response> => {
   try {
     const apiKeyResult = await apiKeyAuth(c);
-    const conninfo = await getConnInfo(c);
+    const forwardedFor = c.req.header("x-forwarded-for");
+    const clientIp = forwardedFor?.split(",")[0]?.trim() || c.req.header("x-real-ip") || "unknown";
     const limit = apiKeyResult ? 1500 : 15;
     const ttl = 60;
-    const rateLimitKey = `${provider.name}-${method}-${conninfo.remote.address}-${conninfo.remote.port}`;
+    const rateLimitKey = `${provider.name}-${method}-${clientIp}`;
     const rateLimited = await rateLimit(c, rateLimitKey, limit, ttl);
     if (rateLimited) return rateLimited;
 
@@ -113,16 +112,57 @@ const handleRequest = async <T>(c: Context, provider: any, method: string, schem
       return schema.parse(result);
     });
   } catch (error) {
-    console.error("Error handling request:", error);
+    const message = error instanceof Error ? error.message : String(error ?? "Unknown error");
+    console.error(`Request failed for ${provider?.name ?? "provider"}.${method}:`, message);
     if (error instanceof z.ZodError) {
-      return c.json({ error: error.issues }, 422);
+      return c.json({ error: "Provider returned data in an unexpected format", details: error.issues }, 502);
     }
-    return c.json({ error: "Internal server error" }, 500);
+    if (/HTTP 403/i.test(message)) {
+      return c.json({
+        error: "The upstream provider denied this detail or stream request. Search metadata may still be available.",
+        code: "UPSTREAM_ACCESS_DENIED",
+        retryable: false,
+      }, 503);
+    }
+    if (/getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|fetch failed|temporarily unavailable/i.test(message)) {
+      return c.json({ error: "HAnime provider is temporarily unreachable. Please retry shortly.", code: "UPSTREAM_UNAVAILABLE", retryable: true }, 503);
+    }
+    return c.json({ error: "Provider request failed", details: message.slice(0, 300) }, 502);
   }
 };
 
+const rssFeeds = new RssFeeds();
+
+app.get("/api/rss/feeds", (c) => {
+  return c.json({ feeds: rssFeeds.list(), configured: rssFeeds.list().length });
+});
+
+app.get("/api/rss/latest", async (c) => {
+  const rawLimit = Number(c.req.query("limit") || 30);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 30;
+  try {
+    const items = await rssFeeds.latest(limit);
+    return c.json({ count: items.length, items });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("RSS discovery failed:", message);
+    return c.json({ error: "RSS discovery failed", details: message.slice(0, 500) }, 502);
+  }
+});
+
 const querySchema = z.string().min(1);
 const idSchema = z.string().min(1);
+
+// HAnime.search returns a paginated envelope, not a single SearchResult.
+const HanimeSearchPageSchema = z.object({
+  results: z.array(SearchResultSchema),
+  total: z.number(),
+  page: z.number(),
+  pages: z.number(),
+  next: z.number(),
+  previous: z.number(),
+  hasNextPage: z.boolean(),
+});
 
 app.get("/api/hh/search/:query", async (c) => {
   const query = querySchema.parse(c.req.param("query"));
@@ -158,7 +198,7 @@ app.get("/api/r34/:id", async (c) => {
 app.get("/api/hanime/search/:query", async (c) => {
     const query = querySchema.parse(c.req.param("query"));
 
-    return await handleRequest(c, Hanime, "search", SearchResultSchema, query);
+    return await handleRequest(c, Hanime, "search", HanimeSearchPageSchema, query);
 });
 
 app.get("/api/hanime/:id", async (c) => {
@@ -171,11 +211,25 @@ app.get("/api/hanime/streams/:id", async (c) => {
     return await handleRequest(c, Hanime, "getEpisode", z.any(), id);
 });
 
-const port = process.env.PORT || 3000;
 
-export default {
-  fetch: app.fetch,
-  port: port,
+const port = Number(process.env.PORT || 3000);
+
+// Start a real Node.js HTTP listener. Exporting a Bun-style default object
+// does not bind a port when this app is launched with tsx on Heroku.
+const startServer = async () => {
+  try {
+    await connectToDb();
+    const server = serve({ fetch: app.fetch, port }, (info) => {
+      console.log(`HTTP server listening on port ${info.port}`);
+    });
+    server.on("error", (error) => {
+      console.error("HTTP server error:", error?.message ?? String(error));
+      process.exit(1);
+    });
+  } catch (error) {
+    console.error("Application startup failed:", error);
+    process.exit(1);
+  }
 };
 
-connectToDb();
+void startServer();

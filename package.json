@@ -3,22 +3,33 @@
   "module": "src/index.ts",
   "type": "module",
   "devDependencies": {
-    "@types/bun": "latest",
-    "@types/luxon": "^3.4.2"
+    "@types/luxon": "^3.4.2",
+    "typescript": "^5.7.2"
   },
   "scripts": {
-    "start": "bun run src/index.ts",
-    "dev": "bun run src/index.ts --watch"
+    "start": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts",
+    "bot": "tsx src/worker-bootstrap.ts",
+    "bot:dev": "tsx watch src/telegram.ts",
+    "session:generate": "tsx scripts/generate-user-session.ts"
   },
-  "peerDependencies": {
-    "typescript": "^5.0.0"
-  },
+  "peerDependencies": {},
   "dependencies": {
     "cheerio": "^1.0.0",
     "hono": "^4.6.16",
-    "ioredis": "^5.4.2",
     "luxon": "^3.5.0",
     "mongodb": "^6.12.0",
-    "zod": "^3.24.1"
+    "zod": "^3.24.1",
+    "@hono/node-server": "^1.13.8",
+    "tsx": "^4.19.2",
+    "grammy": "^1.35.0",
+    "ffmpeg-static": "^5.2.0",
+    "@types/node": "^22.10.2",
+    "rss-parser": "^3.13.0",
+    "teleproto": "^1.234.0",
+    "sharp": "^0.33.5"
+  },
+  "engines": {
+    "node": "22.x"
   }
 }
